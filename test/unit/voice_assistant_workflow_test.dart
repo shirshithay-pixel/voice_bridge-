@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Integration tests for the end-to-end VoiceAssistant email workflow
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_first_assistant/core/stt_service.dart';

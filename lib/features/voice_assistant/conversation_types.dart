@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Conversation types for the voice assistant state machine
 
 /// Voice Assistant Context - immutable data passed between states

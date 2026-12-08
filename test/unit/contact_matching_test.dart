@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Unit tests for ContactService contact matching
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_first_assistant/features/contacts/contact_service.dart';

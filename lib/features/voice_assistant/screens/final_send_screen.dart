@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Final Send Screen for Voice-First Email Assistant.
 /// Shows a large accessible SEND EMAIL button and CANCEL button.
 import 'package:flutter/material.dart';

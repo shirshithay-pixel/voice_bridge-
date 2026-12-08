@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Conversation State Machine for managing voice-first email composition
 /// Implements a state machine to handle the multi-turn conversation flow
 import 'conversation_types.dart';

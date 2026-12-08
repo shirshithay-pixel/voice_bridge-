@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Unit tests for ConversationStateMachine
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_first_assistant/features/email/email_spelling_engine.dart';

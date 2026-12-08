@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Main Screen for Voice-First Email Assistant.
 /// A black, high-contrast screen with TalkBack accessibility support.
 import 'package:flutter/material.dart';

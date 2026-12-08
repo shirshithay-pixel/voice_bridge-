@@ -1,3 +1,4 @@
+// ignore_for_file: dangling_library_doc_comments
 /// Unit tests for GmailIntentService URI construction and email validation
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_first_assistant/features/email/gmail_intent_service.dart';
