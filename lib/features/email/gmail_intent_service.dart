@@ -1,63 +1,66 @@
-/// Gmail Intent Service for composing emails
-/// Uses Android Intents to open Gmail with pre-filled fields
+/// Gmail Intent Service for composing emails.
+/// Uses Android mailto: Intents to open Gmail or another email app with pre-filled fields.
+library;
+
 import 'package:url_launcher/url_launcher.dart';
 
-/// Result of attempting to open Gmail
+/// Result of attempting to open Gmail / an email composer
 enum GmailIntentResult {
   success,
   failed,
   noAppAvailable,
 }
 
-/// Gmail Intent Service for composing emails
-/// Opens Gmail composer with pre-filled recipient, subject, and body
+/// Gmail Intent Service for composing emails.
+/// Opens the email composer with pre-filled recipient, subject, and body.
 class GmailIntentService {
-  /// Check if Gmail is available to handle mailto: URIs
-  /// This is a best-effort check - actual availability can only be
-  /// confirmed by attempting to launch
+  /// Check if an email app is available to handle mailto: URIs
   Future<bool> isGmailAvailable() async {
-    // Try to check if any email app is available
-    final canLaunch = await canLaunchUrl(Uri(scheme: 'mailto'));
-    return canLaunch;
+    try {
+      return await canLaunchUrl(Uri(scheme: 'mailto'));
+    } catch (_) {
+      return false;
+    }
   }
 
-  /// Compose and open email in Gmail
-  /// Returns the result of the launch attempt
-  /// Note: Does NOT automatically send - user must press Send in Gmail
+  /// Build a properly percent-encoded mailto: URI (uses %20 instead of + for spaces)
+  Uri buildMailtoUri({
+    required String recipient,
+    required String subject,
+    required String body,
+  }) {
+    final encodedSubject = Uri.encodeComponent(_encodeEmailField(subject));
+    final encodedBody = Uri.encodeComponent(_encodeEmailBody(body));
+    final queryParts = <String>[];
+    if (encodedSubject.isNotEmpty) {
+      queryParts.add('subject=$encodedSubject');
+    }
+    if (encodedBody.isNotEmpty) {
+      queryParts.add('body=$encodedBody');
+    }
+    return Uri(
+      scheme: 'mailto',
+      path: recipient.trim(),
+      query: queryParts.isEmpty ? null : queryParts.join('&'),
+    );
+  }
+
+  /// Compose and open email in the device's email app.
+  /// Note: Does NOT automatically send - user must press Send in the email app.
   Future<GmailIntentResult> composeEmail({
     required String recipient,
     required String subject,
     required String body,
   }) async {
-    try {
-      // Encode the email components for URI
-      final encodedSubject = _encodeEmailField(subject);
-      final encodedBody = _encodeEmailBody(body);
-
-      // Construct mailto: URI with parameters
-      final uri = Uri(
-        scheme: 'mailto',
-        path: recipient,
-        queryParameters: {
-          'subject': encodedSubject,
-          'body': encodedBody,
-        },
-      );
-
-      // Launch the email client
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-
-      if (launched) {
-        return GmailIntentResult.success;
-      } else {
-        return GmailIntentResult.failed;
-      }
-    } catch (e) {
+    final normalizedRecipient = validateAndNormalizeEmail(recipient);
+    if (normalizedRecipient == null) {
       return GmailIntentResult.failed;
     }
+    return _launchMailto(
+      recipientPath: normalizedRecipient,
+      subject: subject,
+      body: body,
+    );
   }
 
   /// Compose email with multiple recipients
@@ -66,18 +69,35 @@ class GmailIntentService {
     required String subject,
     required String body,
   }) async {
-    try {
-      final encodedSubject = _encodeEmailField(subject);
-      final encodedBody = _encodeEmailBody(body);
-      final recipientList = recipients.join(',');
+    final validRecipients = recipients
+        .map(validateAndNormalizeEmail)
+        .whereType<String>()
+        .toList();
+    if (validRecipients.isEmpty) {
+      return GmailIntentResult.failed;
+    }
+    return _launchMailto(
+      recipientPath: validRecipients.join(','),
+      subject: subject,
+      body: body,
+    );
+  }
 
-      final uri = Uri(
-        scheme: 'mailto',
-        path: recipientList,
-        queryParameters: {
-          'subject': encodedSubject,
-          'body': encodedBody,
-        },
+  Future<GmailIntentResult> _launchMailto({
+    required String recipientPath,
+    required String subject,
+    required String body,
+  }) async {
+    try {
+      final available = await isGmailAvailable();
+      if (!available) {
+        return GmailIntentResult.noAppAvailable;
+      }
+
+      final uri = buildMailtoUri(
+        recipient: recipientPath,
+        subject: subject,
+        body: body,
       );
 
       final launched = await launchUrl(
@@ -85,31 +105,21 @@ class GmailIntentService {
         mode: LaunchMode.externalApplication,
       );
 
-      if (launched) {
-        return GmailIntentResult.success;
-      } else {
-        return GmailIntentResult.failed;
-      }
-    } catch (e) {
+      return launched ? GmailIntentResult.success : GmailIntentResult.failed;
+    } catch (_) {
       return GmailIntentResult.failed;
     }
   }
 
-  /// Encode email field (subject) for URI
-  /// Preserves Unicode characters, special chars, and newlines
+  /// Normalize subject field before percent-encoding
   String _encodeEmailField(String field) {
     if (field.isEmpty) return '';
-
-    // Use percent-encoding for URI
-    // Flutter's Uri handles this automatically
-    return field;
+    return field.trim();
   }
 
-  /// Encode email body, converting newlines to appropriate format
+  /// Normalize newlines in email body before percent-encoding
   String _encodeEmailBody(String body) {
     if (body.isEmpty) return '';
-
-    // Convert CRLF to just LF (standard for email bodies)
     return body.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   }
 

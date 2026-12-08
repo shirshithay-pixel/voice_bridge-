@@ -10,7 +10,7 @@ void main() {
   });
 
   Future<void> seedContacts() async {
-    service._contacts = [
+    service.seedContacts([
       ContactInfo(
         displayName: 'John Smith',
         phoneNumbers: ['+1234567890'],
@@ -31,8 +31,7 @@ void main() {
         phoneNumbers: ['+5556667777'],
         emails: [],
       ),
-    ];
-    service._isInitialized = true;
+    ]);
   }
 
   group('Exact Name Match', () {

@@ -45,7 +45,7 @@ class ConversationStateMachine {
   }
 
   bool _isValidTransition(ConversationState newState) {
-    final validTransitions = {
+    const validTransitions = {
       ConversationState.initializing: [
         ConversationState.welcome,
         ConversationState.error,
@@ -53,10 +53,12 @@ class ConversationStateMachine {
       ConversationState.welcome: [
         ConversationState.idle,
         ConversationState.error,
+        ConversationState.cancelled,
       ],
       ConversationState.idle: [
         ConversationState.listeningCommand,
         ConversationState.cancelled,
+        ConversationState.error,
       ],
       ConversationState.listeningCommand: [
         ConversationState.recipientInput,
@@ -66,6 +68,7 @@ class ConversationStateMachine {
         ConversationState.readyToSend,
         ConversationState.error,
         ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.recipientInput: [
         ConversationState.emailSpelling,
@@ -73,70 +76,99 @@ class ConversationStateMachine {
         ConversationState.recipientInput,
         ConversationState.error,
         ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.emailSpelling: [
         ConversationState.recipientConfirmation,
         ConversationState.emailSpelling,
         ConversationState.recipientInput,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.recipientConfirmation: [
         ConversationState.subjectInput,
         ConversationState.recipientInput,
+        ConversationState.emailSpelling,
+        ConversationState.recipientConfirmation,
         ConversationState.error,
         ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.subjectInput: [
         ConversationState.subjectConfirmation,
         ConversationState.subjectInput,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.subjectConfirmation: [
         ConversationState.bodyInput,
         ConversationState.subjectInput,
+        ConversationState.subjectConfirmation,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.bodyInput: [
         ConversationState.bodyReview,
         ConversationState.bodyInput,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.bodyReview: [
         ConversationState.finalReview,
         ConversationState.bodyInput,
+        ConversationState.bodyReview,
         ConversationState.subjectInput,
         ConversationState.recipientInput,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.finalReview: [
         ConversationState.readyToSend,
+        ConversationState.finalReview,
         ConversationState.recipientInput,
         ConversationState.subjectInput,
         ConversationState.bodyInput,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.readyToSend: [
         ConversationState.openingGmail,
         ConversationState.finalReview,
+        ConversationState.recipientInput,
+        ConversationState.subjectInput,
+        ConversationState.bodyInput,
         ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
       ],
       ConversationState.openingGmail: [
         ConversationState.completed,
+        ConversationState.readyToSend,
         ConversationState.error,
+        ConversationState.cancelled,
       ],
       ConversationState.completed: [
         ConversationState.welcome,
         ConversationState.idle,
+        ConversationState.listeningCommand,
         ConversationState.error,
       ],
       ConversationState.error: [
         ConversationState.idle,
         ConversationState.welcome,
+        ConversationState.listeningCommand,
         ConversationState.cancelled,
       ],
       ConversationState.cancelled: [
         ConversationState.welcome,
         ConversationState.idle,
+        ConversationState.listeningCommand,
       ],
     };
 
@@ -145,17 +177,69 @@ class ConversationStateMachine {
   }
 
   void updateRecipient(String name, String email) {
-    _context = _context.copyWith(recipientName: name, recipientEmail: email);
+    _context = _context.copyWith(
+      recipientName: name,
+      recipientEmail: email,
+      isRecipientConfirmed: false,
+    );
   }
 
   void updateSubject(String subject) {
-    _context = _context.copyWith(subject: subject);
+    _context = _context.copyWith(
+      subject: subject,
+      isSubjectConfirmed: false,
+    );
   }
 
   void updateBody(String body) {
+    final trimmed = body.trim();
+    final words = trimmed.isEmpty ? 0 : trimmed.split(RegExp(r'\s+')).length;
     _context = _context.copyWith(
-      messageBody: body,
-      wordCount: body.split(RegExp(r'\s+')).length,
+      messageBody: trimmed,
+      wordCount: words,
+      messageSegments: trimmed.isEmpty ? const [] : [trimmed],
+      isMessageConfirmed: false,
+    );
+  }
+
+  /// Append a dictated body segment for multi-segment composition
+  void addBodySegment(String segment) {
+    final trimmed = segment.trim();
+    if (trimmed.isEmpty) return;
+    final updatedSegments = [..._context.messageSegments, trimmed];
+    final combined = updatedSegments.join(' ');
+    final words = combined.split(RegExp(r'\s+')).length;
+    _context = _context.copyWith(
+      messageSegments: updatedSegments,
+      messageBody: combined,
+      wordCount: words,
+      isMessageConfirmed: false,
+    );
+  }
+
+  /// Remove the most recently dictated body segment
+  String? removeLastBodySegment() {
+    if (_context.messageSegments.isEmpty) return null;
+    final updatedSegments = List<String>.from(_context.messageSegments);
+    final removed = updatedSegments.removeLast();
+    final combined = updatedSegments.join(' ');
+    final words = combined.isEmpty ? 0 : combined.split(RegExp(r'\s+')).length;
+    _context = _context.copyWith(
+      messageSegments: updatedSegments,
+      messageBody: combined,
+      wordCount: words,
+      isMessageConfirmed: false,
+    );
+    return removed;
+  }
+
+  /// Clear all body segments without clearing recipient or subject
+  void clearBodySegments() {
+    _context = _context.copyWith(
+      messageSegments: const [],
+      messageBody: '',
+      wordCount: 0,
+      isMessageConfirmed: false,
     );
   }
 

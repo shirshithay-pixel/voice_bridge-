@@ -1,5 +1,7 @@
-/// Speech-to-Text Service for voice command recognition
-/// Manages microphone access and speech recognition with proper state management
+/// Speech-to-Text Service for voice command recognition.
+/// Manages microphone access and single-session speech recognition state.
+library;
+
 import 'package:speech_to_text/speech_to_text.dart';
 
 /// Typedef for no-argument callbacks
@@ -10,8 +12,11 @@ class STTService {
   final SpeechToText _speech = SpeechToText();
   bool _isListening = false;
   bool _isInitialized = false;
+  bool _sessionSettled = false;
+  int _sessionId = 0;
   String _currentWords = '';
   String _listenedText = '';
+  String _lastError = '';
   VoidCallback? _onError;
   void Function(String)? _onResult;
   VoidCallback? _onListeningDone;
@@ -21,12 +26,33 @@ class STTService {
     try {
       final bool available = await _speech.initialize(
         onError: (error) {
+          final activeSession = _sessionId;
+          _lastError = error.errorMsg;
+          _isListening = false;
+          if (_sessionSettled || activeSession != _sessionId) return;
+          _sessionSettled = true;
+          final errorMsg = error.errorMsg.toLowerCase();
+          if ((errorMsg.contains('no_match') ||
+                  errorMsg.contains('speech_timeout')) &&
+              _currentWords.trim().isNotEmpty) {
+            _listenedText = _currentWords.trim();
+            _onResult?.call(_listenedText);
+            return;
+          }
           _onError?.call();
         },
         onStatus: (state) {
-          if (state == 'notListening') {
+          if (state == 'notListening' || state == 'done') {
+            final activeSession = _sessionId;
             _isListening = false;
-            _onListeningDone?.call();
+            if (_sessionSettled || activeSession != _sessionId) return;
+            _sessionSettled = true;
+            if (_currentWords.trim().isNotEmpty) {
+              _listenedText = _currentWords.trim();
+              _onResult?.call(_listenedText);
+            } else {
+              _onListeningDone?.call();
+            }
           }
         },
       );
@@ -36,52 +62,83 @@ class STTService {
     }
   }
 
-  /// Start listening for speech with timeout
+  /// Start listening for speech with single-session ownership
   Future<void> startListening({
     Duration timeout = const Duration(seconds: 10),
+    Duration pauseFor = const Duration(seconds: 2),
     void Function(String)? onResult,
     VoidCallback? onError,
     VoidCallback? onListeningDone,
   }) async {
     if (_isListening && _speech.isListening) {
-      return;
+      await stopListening();
     }
     if (!_isInitialized) {
       await initialize();
       if (!_isInitialized) {
+        _lastError = 'Speech recognition unavailable';
         onError?.call();
         return;
       }
     }
+
+    final sessionId = ++_sessionId;
+    _sessionSettled = false;
+    _currentWords = '';
+    _lastError = '';
+    _onResult = onResult;
+    _onError = onError;
+    _onListeningDone = onListeningDone;
+    _isListening = true;
+
     try {
-      _onResult = onResult;
-      _onError = onError;
-      _onListeningDone = onListeningDone;
-      _isListening = true;
       await _speech.listen(
-        listenFor: timeout,
-        pauseFor: const Duration(seconds: 2),
+        listenOptions: SpeechListenOptions(
+          listenFor: timeout,
+          pauseFor: pauseFor,
+          cancelOnError: true,
+          partialResults: true,
+        ),
         onResult: (result) {
+          if (sessionId != _sessionId || _sessionSettled) return;
           _currentWords = result.recognizedWords;
           if (result.finalResult) {
-            _listenedText = result.recognizedWords;
+            _sessionSettled = true;
+            _listenedText = result.recognizedWords.trim();
             _isListening = false;
-            _onResult?.call(_listenedText);
+            if (_listenedText.isEmpty) {
+              _onListeningDone?.call();
+            } else {
+              _onResult?.call(_listenedText);
+            }
           }
         },
       );
     } catch (e) {
-      _isListening = false;
-      onError?.call();
+      if (sessionId == _sessionId && !_sessionSettled) {
+        _sessionSettled = true;
+        _isListening = false;
+        _lastError = e.toString();
+        onError?.call();
+      }
     }
   }
 
-  /// Stop listening for speech immediately
+  /// Stop listening for speech immediately and invalidate the active session
   Future<void> stopListening() async {
-    if (_isListening) {
-      try { await _speech.stop(); } catch (e) {}
-      _isListening = false;
+    _sessionId++;
+    _sessionSettled = true;
+    _onResult = null;
+    _onError = null;
+    _onListeningDone = null;
+    if (_isListening || _speech.isListening) {
+      try {
+        await _speech.stop();
+      } catch (_) {
+        // Ignore platform stop errors during teardown
+      }
     }
+    _isListening = false;
   }
 
   /// Get current recognized words (streaming - interim results)
@@ -90,6 +147,15 @@ class STTService {
   /// Get the last listened text (final result)
   String get listenedText => _listenedText;
 
+  /// Get the most recent STT error message
+  String get lastError => _lastError;
+
+  /// Check if the last error was a silence / no-match condition
+  bool get isLastErrorSilence {
+    final lower = _lastError.toLowerCase();
+    return lower.contains('no_match') || lower.contains('speech_timeout');
+  }
+
   /// Check if currently listening
   bool get isListening => _isListening;
 
@@ -97,15 +163,27 @@ class STTService {
   bool get initialized => _isInitialized;
 
   /// Set error callback
-  void setErrorCallback(VoidCallback callback) { _onError = callback; }
+  void setErrorCallback(VoidCallback callback) {
+    _onError = callback;
+  }
 
   /// Set result callback
-  void setResultCallback(void Function(String) callback) { _onResult = callback; }
+  void setResultCallback(void Function(String) callback) {
+    _onResult = callback;
+  }
 
   /// Dispose resources
   void dispose() {
-    stopListening();
-    _speech.stop();
+    _sessionId++;
+    _sessionSettled = true;
+    _onResult = null;
+    _onError = null;
+    _onListeningDone = null;
+    try {
+      _speech.stop();
+    } catch (_) {
+      // Ignore platform errors on dispose
+    }
     _isListening = false;
     _isInitialized = false;
   }

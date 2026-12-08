@@ -229,4 +229,32 @@ void main() {
       expect(readback, contains('No email address'));
     });
   });
+
+  group('Multi-Token Phrases and Providers', () {
+    test('parses multi-word spelling with provider', () {
+      engine.restart();
+      engine.processSpokenChunk('r a h u l at gmail dot com');
+      expect(engine.getPartialAddress(), 'RAHUL@GMAIL.COM');
+      expect(engine.getFormattedEmail(), 'rahul@gmail.com');
+    });
+
+    test('parses direct email from STT', () {
+      engine.restart();
+      engine.processSpokenChunk('alice.bob@outlook.com');
+      expect(engine.getFormattedEmail(), 'alice.bob@outlook.com');
+      expect(engine.validateEmail(engine.getFormattedEmail()), isTrue);
+    });
+
+    test('expands common provider after at sign', () {
+      engine.restart();
+      engine.processSpokenChunk('j o h n at yahoo');
+      expect(engine.getFormattedEmail(), 'john@yahoo.com');
+    });
+
+    test('does not match at inside words like cat', () {
+      engine.restart();
+      engine.processSpokenChunk('c as in cat');
+      expect(engine.getPartialAddress(), 'C');
+    });
+  });
 }

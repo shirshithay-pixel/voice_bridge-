@@ -2,7 +2,153 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:voice_first_assistant/features/email/email_spelling_engine.dart';
 import 'package:voice_first_assistant/features/voice_assistant/conversation_state_machine.dart';
-import 'package:voice_first_assistant/features/voice_assistant/conversation_types.dart';
+
+/// Walks through valid state transitions from initializing to [target].
+void advanceTo(ConversationStateMachine machine, ConversationState target) {
+  const paths = <ConversationState, List<ConversationState>>{
+    ConversationState.initializing: [],
+    ConversationState.welcome: [ConversationState.welcome],
+    ConversationState.idle: [ConversationState.welcome, ConversationState.idle],
+    ConversationState.listeningCommand: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+    ],
+    ConversationState.recipientInput: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+    ],
+    ConversationState.emailSpelling: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+    ],
+    ConversationState.recipientConfirmation: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+    ],
+    ConversationState.subjectInput: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+    ],
+    ConversationState.subjectConfirmation: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+    ],
+    ConversationState.bodyInput: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+      ConversationState.bodyInput,
+    ],
+    ConversationState.bodyReview: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+      ConversationState.bodyInput,
+      ConversationState.bodyReview,
+    ],
+    ConversationState.finalReview: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+      ConversationState.bodyInput,
+      ConversationState.bodyReview,
+      ConversationState.finalReview,
+    ],
+    ConversationState.readyToSend: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+      ConversationState.bodyInput,
+      ConversationState.bodyReview,
+      ConversationState.finalReview,
+      ConversationState.readyToSend,
+    ],
+    ConversationState.openingGmail: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+      ConversationState.bodyInput,
+      ConversationState.bodyReview,
+      ConversationState.finalReview,
+      ConversationState.readyToSend,
+      ConversationState.openingGmail,
+    ],
+    ConversationState.completed: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.listeningCommand,
+      ConversationState.recipientInput,
+      ConversationState.emailSpelling,
+      ConversationState.recipientConfirmation,
+      ConversationState.subjectInput,
+      ConversationState.subjectConfirmation,
+      ConversationState.bodyInput,
+      ConversationState.bodyReview,
+      ConversationState.finalReview,
+      ConversationState.readyToSend,
+      ConversationState.openingGmail,
+      ConversationState.completed,
+    ],
+    ConversationState.error: [ConversationState.error],
+    ConversationState.cancelled: [
+      ConversationState.welcome,
+      ConversationState.idle,
+      ConversationState.cancelled,
+    ],
+  };
+
+  final steps = paths[target]!;
+  for (final step in steps) {
+    final moved = machine.transitionTo(step);
+    expect(moved, isTrue, reason: 'Failed precondition transition to $step');
+  }
+}
 
 void main() {
   late EmailSpellingEngine engine;
@@ -26,72 +172,82 @@ void main() {
     });
 
     test('welcome -> idle', () {
-      machine.transitionTo(ConversationState.welcome);
+      advanceTo(machine, ConversationState.welcome);
       expect(machine.transitionTo(ConversationState.idle), isTrue);
     });
 
     test('idle -> listeningCommand', () {
-      machine.transitionTo(ConversationState.idle);
+      advanceTo(machine, ConversationState.idle);
       expect(machine.transitionTo(ConversationState.listeningCommand), isTrue);
     });
 
     test('listeningCommand -> recipientInput', () {
-      machine.transitionTo(ConversationState.listeningCommand);
+      advanceTo(machine, ConversationState.listeningCommand);
       expect(machine.transitionTo(ConversationState.recipientInput), isTrue);
     });
 
     test('recipientInput -> emailSpelling', () {
-      machine.transitionTo(ConversationState.recipientInput);
+      advanceTo(machine, ConversationState.recipientInput);
       expect(machine.transitionTo(ConversationState.emailSpelling), isTrue);
     });
 
     test('emailSpelling -> recipientConfirmation', () {
-      machine.transitionTo(ConversationState.emailSpelling);
+      advanceTo(machine, ConversationState.emailSpelling);
       expect(machine.transitionTo(ConversationState.recipientConfirmation), isTrue);
     });
 
     test('recipientConfirmation -> subjectInput', () {
-      machine.transitionTo(ConversationState.recipientConfirmation);
+      advanceTo(machine, ConversationState.recipientConfirmation);
       expect(machine.transitionTo(ConversationState.subjectInput), isTrue);
     });
 
+    test('recipientConfirmation -> emailSpelling (correction)', () {
+      advanceTo(machine, ConversationState.recipientConfirmation);
+      expect(machine.transitionTo(ConversationState.emailSpelling), isTrue);
+    });
+
     test('subjectInput -> subjectConfirmation', () {
-      machine.transitionTo(ConversationState.subjectInput);
+      advanceTo(machine, ConversationState.subjectInput);
       expect(machine.transitionTo(ConversationState.subjectConfirmation), isTrue);
     });
 
     test('subjectConfirmation -> bodyInput', () {
-      machine.transitionTo(ConversationState.subjectConfirmation);
+      advanceTo(machine, ConversationState.subjectConfirmation);
       expect(machine.transitionTo(ConversationState.bodyInput), isTrue);
     });
 
     test('bodyInput -> bodyReview', () {
-      machine.transitionTo(ConversationState.bodyInput);
+      advanceTo(machine, ConversationState.bodyInput);
       expect(machine.transitionTo(ConversationState.bodyReview), isTrue);
     });
 
     test('bodyReview -> finalReview', () {
-      machine.transitionTo(ConversationState.bodyReview);
+      advanceTo(machine, ConversationState.bodyReview);
       expect(machine.transitionTo(ConversationState.finalReview), isTrue);
     });
 
     test('finalReview -> readyToSend', () {
-      machine.transitionTo(ConversationState.finalReview);
+      advanceTo(machine, ConversationState.finalReview);
       expect(machine.transitionTo(ConversationState.readyToSend), isTrue);
     });
 
     test('readyToSend -> openingGmail', () {
-      machine.transitionTo(ConversationState.readyToSend);
+      advanceTo(machine, ConversationState.readyToSend);
       expect(machine.transitionTo(ConversationState.openingGmail), isTrue);
     });
 
     test('openingGmail -> completed', () {
-      machine.transitionTo(ConversationState.openingGmail);
+      advanceTo(machine, ConversationState.openingGmail);
       expect(machine.transitionTo(ConversationState.completed), isTrue);
     });
 
+    test('openingGmail -> readyToSend (retry after composer failure)', () {
+      advanceTo(machine, ConversationState.openingGmail);
+      expect(machine.transitionTo(ConversationState.readyToSend), isTrue);
+    });
+
     test('completed -> welcome (new email)', () {
-      machine.transitionTo(ConversationState.completed);
+      advanceTo(machine, ConversationState.completed);
       expect(machine.transitionTo(ConversationState.welcome), isTrue);
     });
   });
@@ -107,77 +263,112 @@ void main() {
     });
 
     test('welcome cannot go to listeningCommand directly', () {
-      machine.transitionTo(ConversationState.welcome);
+      advanceTo(machine, ConversationState.welcome);
       expect(machine.transitionTo(ConversationState.listeningCommand), isFalse);
     });
 
     test('recipientInput cannot go to subjectInput directly', () {
-      machine.transitionTo(ConversationState.recipientInput);
+      advanceTo(machine, ConversationState.recipientInput);
       expect(machine.transitionTo(ConversationState.subjectInput), isFalse);
     });
 
     test('emailSpelling cannot go to subjectInput directly', () {
-      machine.transitionTo(ConversationState.emailSpelling);
+      advanceTo(machine, ConversationState.emailSpelling);
       expect(machine.transitionTo(ConversationState.subjectInput), isFalse);
     });
 
+    test('subjectInput cannot go to bodyInput directly', () {
+      advanceTo(machine, ConversationState.subjectInput);
+      expect(machine.transitionTo(ConversationState.bodyInput), isFalse);
+    });
+
+    test('bodyInput cannot go to finalReview directly', () {
+      advanceTo(machine, ConversationState.bodyInput);
+      expect(machine.transitionTo(ConversationState.finalReview), isFalse);
+    });
+
     test('finalReview cannot go to completed directly', () {
-      machine.transitionTo(ConversationState.finalReview);
+      advanceTo(machine, ConversationState.finalReview);
       expect(machine.transitionTo(ConversationState.completed), isFalse);
     });
 
     test('completed cannot go to recipientInput directly', () {
-      machine.transitionTo(ConversationState.completed);
+      advanceTo(machine, ConversationState.completed);
       expect(machine.transitionTo(ConversationState.recipientInput), isFalse);
     });
   });
 
-  group('Cancellation', () {
+  group('Cancellation and Recovery', () {
     test('idle can transition to cancelled', () {
-      machine.transitionTo(ConversationState.idle);
+      advanceTo(machine, ConversationState.idle);
       expect(machine.transitionTo(ConversationState.cancelled), isTrue);
       expect(machine.state, ConversationState.cancelled);
     });
 
-    test('error can transition to cancelled', () {
-      machine.transitionTo(ConversationState.error);
+    test('error can transition to cancelled and recover to listeningCommand', () {
+      advanceTo(machine, ConversationState.error);
       expect(machine.transitionTo(ConversationState.cancelled), isTrue);
+      expect(machine.transitionTo(ConversationState.listeningCommand), isTrue);
     });
 
     test('cancelled can transition to welcome', () {
-      machine.transitionTo(ConversationState.cancelled);
+      advanceTo(machine, ConversationState.cancelled);
       expect(machine.transitionTo(ConversationState.welcome), isTrue);
     });
 
     test('cancelled can transition to idle', () {
-      machine.transitionTo(ConversationState.cancelled);
+      advanceTo(machine, ConversationState.cancelled);
       expect(machine.transitionTo(ConversationState.idle), isTrue);
+    });
+
+    test('active composition states can transition to cancelled', () {
+      final activeStates = [
+        ConversationState.listeningCommand,
+        ConversationState.recipientInput,
+        ConversationState.emailSpelling,
+        ConversationState.recipientConfirmation,
+        ConversationState.subjectInput,
+        ConversationState.subjectConfirmation,
+        ConversationState.bodyInput,
+        ConversationState.bodyReview,
+        ConversationState.finalReview,
+        ConversationState.readyToSend,
+      ];
+      for (final state in activeStates) {
+        final localMachine = ConversationStateMachine(EmailSpellingEngine());
+        advanceTo(localMachine, state);
+        expect(
+          localMachine.transitionTo(ConversationState.cancelled),
+          isTrue,
+          reason: '$state should allow transition to cancelled',
+        );
+      }
     });
   });
 
   group('Command Routing States', () {
     test('listeningCommand accepts recipientInput', () {
-      machine.transitionTo(ConversationState.listeningCommand);
+      advanceTo(machine, ConversationState.listeningCommand);
       expect(machine.transitionTo(ConversationState.recipientInput), isTrue);
     });
 
     test('listeningCommand accepts subjectInput', () {
-      machine.transitionTo(ConversationState.listeningCommand);
+      advanceTo(machine, ConversationState.listeningCommand);
       expect(machine.transitionTo(ConversationState.subjectInput), isTrue);
     });
 
     test('listeningCommand accepts bodyInput', () {
-      machine.transitionTo(ConversationState.listeningCommand);
+      advanceTo(machine, ConversationState.listeningCommand);
       expect(machine.transitionTo(ConversationState.bodyInput), isTrue);
     });
 
     test('listeningCommand accepts finalReview', () {
-      machine.transitionTo(ConversationState.listeningCommand);
+      advanceTo(machine, ConversationState.listeningCommand);
       expect(machine.transitionTo(ConversationState.finalReview), isTrue);
     });
 
     test('listeningCommand accepts readyToSend', () {
-      machine.transitionTo(ConversationState.listeningCommand);
+      advanceTo(machine, ConversationState.listeningCommand);
       expect(machine.transitionTo(ConversationState.readyToSend), isTrue);
     });
   });
@@ -198,6 +389,34 @@ void main() {
       machine.updateBody('Hello world');
       expect(machine.context.messageBody, 'Hello world');
       expect(machine.context.wordCount, 2);
+    });
+
+    test('updateBody with empty string sets wordCount to 0', () {
+      machine.updateBody('   ');
+      expect(machine.context.messageBody, '');
+      expect(machine.context.wordCount, 0);
+      expect(machine.context.messageSegments, isEmpty);
+    });
+
+    test('addBodySegment and removeLastBodySegment manage segments', () {
+      machine.addBodySegment('Hi Alice.');
+      machine.addBodySegment('Let us meet tomorrow at ten.');
+      expect(machine.context.messageSegments.length, 2);
+      expect(
+        machine.context.messageBody,
+        'Hi Alice. Let us meet tomorrow at ten.',
+      );
+      expect(machine.context.wordCount, 8);
+
+      final removed = machine.removeLastBodySegment();
+      expect(removed, 'Let us meet tomorrow at ten.');
+      expect(machine.context.messageSegments.length, 1);
+      expect(machine.context.messageBody, 'Hi Alice.');
+
+      machine.clearBodySegments();
+      expect(machine.context.messageSegments, isEmpty);
+      expect(machine.context.messageBody, '');
+      expect(machine.context.wordCount, 0);
     });
 
     test('confirmRecipient sets isRecipientConfirmed', () {
