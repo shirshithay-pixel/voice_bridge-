@@ -14,6 +14,7 @@ class MainScreen extends StatelessWidget {
   final String lastHeardText;
   final bool isListening;
   final bool isSpeaking;
+  final bool isAutoListeningActive;
   final bool microphoneDenied;
   final VoidCallback? onListenPressed;
   final VoidCallback? onCancelPressed;
@@ -27,6 +28,7 @@ class MainScreen extends StatelessWidget {
     this.lastHeardText = '',
     this.isListening = false,
     this.isSpeaking = false,
+    this.isAutoListeningActive = false,
     this.microphoneDenied = false,
     this.onListenPressed,
     this.onCancelPressed,
@@ -37,11 +39,13 @@ class MainScreen extends StatelessWidget {
     if (microphoneDenied) return 'MICROPHONE PERMISSION NEEDED';
     if (isSpeaking) return 'SPEAKING';
     if (isListening) return 'LISTENING';
+    if (isAutoListeningActive) return 'PREPARING MICROPHONE';
     switch (state) {
       case ConversationState.initializing:
       case ConversationState.welcome:
         return 'STARTING';
       case ConversationState.recipientInput:
+      case ConversationState.contactNameSpelling:
       case ConversationState.emailSpelling:
       case ConversationState.recipientConfirmation:
         return 'RECIPIENT';
@@ -54,8 +58,15 @@ class MainScreen extends StatelessWidget {
       case ConversationState.finalReview:
         return 'FINAL REVIEW';
       default:
-        return 'READY';
+        return 'PAUSED';
     }
+  }
+
+  String get _primaryButtonText {
+    if (isListening) return 'LISTENING...';
+    if (isSpeaking) return 'SPEAKING...';
+    if (isAutoListeningActive) return 'LISTENING AUTOMATICALLY...';
+    return 'TAP TO LISTEN';
   }
 
   @override
@@ -233,24 +244,28 @@ class MainScreen extends StatelessWidget {
                 )
               else ...[
                 Semantics(
-                  label: isListening
-                      ? 'Listening for your voice'
-                      : 'Tap to Listen button',
+                  label: _primaryButtonText,
                   hint: 'Say send email to compose an email, or help for options',
-                  button: true,
+                  button: !isAutoListeningActive || isListening,
                   child: SizedBox(
                     height: 72,
                     child: ElevatedButton(
-                      onPressed: onListenPressed,
+                      onPressed: (isSpeaking || isAutoListeningActive)
+                          ? null
+                          : onListenPressed,
                       style: ElevatedButton.styleFrom(
                         backgroundColor: const Color(0xFF0D47A1),
+                        disabledBackgroundColor: isListening
+                            ? const Color(0xFF0D47A1)
+                            : const Color(0xFF1E1E1E),
                         foregroundColor: Colors.white,
+                        disabledForegroundColor: Colors.white,
                         side: const BorderSide(color: Colors.white, width: 2),
                       ),
                       child: Text(
-                        isListening ? 'LISTENING...' : 'TAP TO LISTEN',
+                        _primaryButtonText,
                         style: const TextStyle(
-                          fontSize: 22,
+                          fontSize: 20,
                           fontWeight: FontWeight.bold,
                         ),
                       ),

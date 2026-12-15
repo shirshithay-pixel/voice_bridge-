@@ -1,11 +1,14 @@
 /// Voice Assistant Orchestrator.
-/// Coordinates TTS, STT, contacts, email spelling, state machine, and email composer.
+/// Central coordinator for TTS, STT, contacts, spelling engines, state machine,
+/// and email composer launch.
 library;
 
 import 'package:flutter/foundation.dart';
 
 import '../../core/stt_service.dart';
 import '../../core/tts_service.dart';
+import '../../core/vibration_service.dart';
+import '../../core/voice_config.dart';
 import '../contacts/contact_service.dart';
 import '../email/email_spelling_engine.dart';
 import '../email/gmail_intent_service.dart';
@@ -13,12 +16,14 @@ import 'conversation_state_machine.dart';
 import 'conversation_types.dart';
 
 /// Voice Assistant Orchestrator.
-/// Coordinates all voice-first email composition operations.
+/// Central authority for microphone ownership and voice-first email composition.
 class VoiceAssistant extends ChangeNotifier {
+  final VoiceConfig _config;
   late final TTSService _tts;
   late final STTService _stt;
   late final ContactService _contactService;
   late final EmailSpellingEngine _emailSpellingEngine;
+  late final ContactNameSpellingEngine _nameSpellingEngine;
   late final ConversationStateMachine _stateMachine;
   late final GmailIntentService _gmailService;
 
@@ -28,7 +33,10 @@ class VoiceAssistant extends ChangeNotifier {
   bool _isListening = false;
   bool _isSpeaking = false;
   bool _microphoneDenied = false;
+  bool _isPausedForTap = false;
 
+  List<String> _lastPromptSegments = const [];
+  bool _lastPromptSlow = false;
   String _lastPrompt = '';
   String _lastHeardText = '';
   String _statusMessage = 'Initializing voice assistant...';
@@ -36,23 +44,55 @@ class VoiceAssistant extends ChangeNotifier {
   int _consecutiveSilenceCount = 0;
   int _consecutiveErrorCount = 0;
 
-  static const int _maxSilentRetries = 3;
-  static const int _maxErrorRetries = 3;
+  static const int _maxSilentRetries = 5;
+  static const int _maxErrorRetries = 4;
 
   VoiceAssistant({
+    VoiceConfig config = const VoiceConfig(),
     TTSService? tts,
     STTService? stt,
+    VibrationService? vibrationService,
     ContactService? contactService,
     EmailSpellingEngine? emailSpellingEngine,
+    ContactNameSpellingEngine? nameSpellingEngine,
     GmailIntentService? gmailService,
-  }) {
-    _tts = tts ?? TTSService();
-    _stt = stt ?? STTService();
+  }) : _config = config {
+    _tts = tts ?? TTSService(config: _config);
+    _stt = stt ??
+        STTService(
+          config: _config,
+          vibrationService: vibrationService,
+        );
     _contactService = contactService ?? ContactService();
     _emailSpellingEngine = emailSpellingEngine ?? EmailSpellingEngine();
-    _stateMachine = ConversationStateMachine(_emailSpellingEngine);
+    _nameSpellingEngine = nameSpellingEngine ?? ContactNameSpellingEngine();
+    _stateMachine = ConversationStateMachine(
+      _emailSpellingEngine,
+      onStateChanged: _logVoiceStateChanged,
+    );
     _gmailService = gmailService ?? GmailIntentService();
   }
+
+  void _logVoiceStateChanged(ConversationState from, ConversationState to) {
+    final isSensitive = to == ConversationState.emailSpelling ||
+        to == ConversationState.recipientConfirmation ||
+        from == ConversationState.emailSpelling;
+    final partial = _stt.currentWords;
+    final partialDesc = partial.isEmpty
+        ? '<empty>'
+        : (!kDebugMode || isSensitive || partial.contains('@')
+            ? '<redacted len=${partial.length}>'
+            : '"$partial"');
+    debugPrint(
+      '[VOICE_STATE_CHANGED] ts=${DateTime.now().toIso8601String()} '
+      'sessionId=${_stt.activeSessionId} voiceState=${to.name} '
+      'speechDetected=${_stt.hasDetectedSpeech} partial=$partialDesc '
+      'reason=transition_${from.name}_to_${to.name}',
+    );
+  }
+
+  /// Current voice configuration
+  VoiceConfig get config => _config;
 
   /// Current conversation state
   ConversationState get state => _stateMachine.state;
@@ -63,8 +103,18 @@ class VoiceAssistant extends ChangeNotifier {
   /// Whether initialization succeeded
   bool get isInitialized => _isInitialized;
 
-  /// Whether STT is currently listening
-  bool get isListening => _isListening;
+  /// Whether the microphone listening session is genuinely active right now
+  bool get isListening => _isListening && _stt.isListening && !_isSpeaking;
+
+  /// Whether the automatic voice listening workflow is active (not paused/idle)
+  bool get isAutoListeningActive =>
+      _isInitialized &&
+      !_microphoneDenied &&
+      !_isPausedForTap &&
+      state != ConversationState.initializing &&
+      state != ConversationState.completed &&
+      state != ConversationState.openingGmail &&
+      state != ConversationState.error;
 
   /// Whether TTS is currently speaking
   bool get isSpeaking => _isSpeaking;
@@ -84,6 +134,9 @@ class VoiceAssistant extends ChangeNotifier {
   /// Pending ambiguous contact matches (if any)
   List<ContactInfo> get pendingContactMatches =>
       List.unmodifiable(_pendingContactMatches);
+
+  /// Current spelled contact name (during contactNameSpelling)
+  String get currentSpelledContactName => _nameSpellingEngine.getSpelledName();
 
   /// Initialize all underlying services
   Future<void> initialize({
@@ -144,6 +197,7 @@ class VoiceAssistant extends ChangeNotifier {
     }
 
     _isProcessing = true;
+    _isPausedForTap = false;
     _consecutiveSilenceCount = 0;
     _consecutiveErrorCount = 0;
 
@@ -151,10 +205,11 @@ class VoiceAssistant extends ChangeNotifier {
       _stateMachine.transitionTo(ConversationState.welcome);
       _notify();
 
-      await _speakPrompt(
-        'Welcome. I am your voice assistant. '
-        'You can say Send Email or Help. I am listening.',
-      );
+      await _speakPromptSegments([
+        'Welcome. I am your voice assistant.',
+        'You can say Send Email, or Help.',
+        'I am listening.',
+      ]);
 
       if (_isDisposed) return;
       _stateMachine.transitionTo(ConversationState.idle);
@@ -162,7 +217,9 @@ class VoiceAssistant extends ChangeNotifier {
       _statusMessage = 'Listening for command...';
       _notify();
     } catch (e) {
-      await _enterErrorRecovery('Sorry, there was an error starting the assistant.');
+      await _recoverAtCurrentStep(
+        'There was an error starting the assistant. Please try again.',
+      );
       return;
     } finally {
       _isProcessing = false;
@@ -196,6 +253,7 @@ class VoiceAssistant extends ChangeNotifier {
       _stateMachine.transitionTo(ConversationState.listeningCommand);
     }
 
+    _isPausedForTap = false;
     _consecutiveSilenceCount = 0;
     _consecutiveErrorCount = 0;
     _statusMessage = 'Listening...';
@@ -244,10 +302,10 @@ class VoiceAssistant extends ChangeNotifier {
           _statusMessage =
               'Email composer opened. Press Send inside your email app.';
           _notify();
-          await _speakPrompt(
-            'Email composer opened with your recipient, subject, and message. '
+          await _speakPromptSegments([
+            'Email composer opened with your recipient, subject, and message.',
             'Please press Send inside your email app to send the email.',
-          );
+          ]);
           break;
         case GmailIntentResult.noAppAvailable:
           _stateMachine.transitionTo(ConversationState.readyToSend);
@@ -298,18 +356,25 @@ class VoiceAssistant extends ChangeNotifier {
     if (!_isInitialized || _isDisposed || _isProcessing) return;
     await _stopListeningQuietly();
     _emailSpellingEngine.reset();
+    _nameSpellingEngine.restart();
     _stateMachine.resetContext();
     _pendingContactMatches = const [];
     await startWelcomeFlow();
   }
 
-  /// Test/entry hook for routing a recognized utterance in the current state
+  /// Entry hook for routing a recognized utterance in the current state
   Future<void> processRecognizedText(String rawInput) async {
     await _onSpeechResult(rawInput);
   }
 
   Future<void> _listenForCurrentState() async {
-    if (!_isInitialized || _isDisposed || _isProcessing || _isListening) return;
+    if (!_isInitialized ||
+        _isDisposed ||
+        _isProcessing ||
+        _isListening ||
+        _isSpeaking) {
+      return;
+    }
     if (_microphoneDenied) return;
     if (state == ConversationState.completed ||
         state == ConversationState.openingGmail ||
@@ -320,14 +385,17 @@ class VoiceAssistant extends ChangeNotifier {
     _isListening = true;
     _notify();
 
-    final timeout = (state == ConversationState.bodyInput ||
+    // Ensure at least 5 seconds initial wait before any speech is detected.
+    final initialWait = (state == ConversationState.bodyInput ||
             state == ConversationState.emailSpelling ||
+            state == ConversationState.contactNameSpelling ||
             state == ConversationState.recipientInput)
-        ? const Duration(seconds: 15)
-        : const Duration(seconds: 10);
+        ? const Duration(seconds: 8)
+        : _config.initialNoSpeechTimeout;
 
     await _stt.startListening(
-      timeout: timeout,
+      timeout: initialWait,
+      voiceStateName: state.name,
       onResult: (result) {
         _onSpeechResult(result);
       },
@@ -338,6 +406,11 @@ class VoiceAssistant extends ChangeNotifier {
         _onSilenceTimeout();
       },
     );
+
+    if (!_isDisposed && _isListening && !_stt.isListening) {
+      _isListening = false;
+    }
+    _notify();
   }
 
   Future<void> _stopListeningQuietly() async {
@@ -346,14 +419,29 @@ class VoiceAssistant extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> _speakPrompt(String message) async {
+  Future<void> _speakPrompt(String message, {bool slow = false}) async {
+    await _speakPromptSegments([message], slow: slow);
+  }
+
+  Future<void> _speakPromptSegments(
+    List<String> segments, {
+    bool slow = false,
+  }) async {
     if (_isDisposed) return;
+    final cleanSegments =
+        segments.map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    if (cleanSegments.isEmpty) return;
+
     await _stopListeningQuietly();
-    _lastPrompt = message;
+    _lastPromptSegments = cleanSegments;
+    _lastPromptSlow = slow;
+    _lastPrompt = cleanSegments.join(' ');
     _isSpeaking = true;
-    _statusMessage = message;
+    _statusMessage = _lastPrompt;
     _notify();
-    await _tts.speakAndWait(message);
+
+    await _tts.speakSegmentsAndWait(cleanSegments, slow: slow);
+
     _isSpeaking = false;
     _notify();
   }
@@ -363,6 +451,7 @@ class VoiceAssistant extends ChangeNotifier {
 
     _isListening = false;
     _isProcessing = true;
+    _isPausedForTap = false;
     _consecutiveSilenceCount = 0;
     _consecutiveErrorCount = 0;
 
@@ -380,21 +469,24 @@ class VoiceAssistant extends ChangeNotifier {
     var shouldResumeListening = true;
 
     try {
-      // Global commands available in every active state
       if (_isCancelCommand(normalized)) {
         await _performCancel();
       } else if (_isHelpCommand(normalized)) {
         await _handleHelpForCurrentState();
       } else if (_isGlobalRepeatPromptCommand(normalized) &&
           state != ConversationState.bodyInput &&
-          state != ConversationState.emailSpelling) {
+          state != ConversationState.emailSpelling &&
+          state != ConversationState.contactNameSpelling &&
+          state != ConversationState.recipientConfirmation) {
         await _repeatLastPrompt();
       } else {
         shouldResumeListening =
             await _routeByState(rawText: trimmed, normalized: normalized);
       }
     } catch (e) {
-      await _enterErrorRecovery('There was an error. Please try again.');
+      await _recoverAtCurrentStep(
+        'There was an error processing your request. Please try again.',
+      );
       shouldResumeListening = false;
     } finally {
       _isProcessing = false;
@@ -416,6 +508,8 @@ class VoiceAssistant extends ChangeNotifier {
         return _handleCommandState(normalized);
       case ConversationState.recipientInput:
         return _handleRecipientInputState(rawText, normalized);
+      case ConversationState.contactNameSpelling:
+        return _handleContactNameSpellingState(normalized);
       case ConversationState.emailSpelling:
         return _handleEmailSpellingState(normalized);
       case ConversationState.recipientConfirmation:
@@ -445,15 +539,16 @@ class VoiceAssistant extends ChangeNotifier {
   Future<bool> _handleCommandState(String normalized) async {
     if (_isSendEmailCommand(normalized)) {
       _emailSpellingEngine.reset();
+      _nameSpellingEngine.restart();
       _stateMachine.resetContext();
       _pendingContactMatches = const [];
       _stateMachine.transitionTo(ConversationState.recipientInput);
       _notify();
 
-      await _speakPrompt(
-        'Who should receive the email? '
-        'You can say a contact name, or say spell email to spell an address.',
-      );
+      await _speakPromptSegments([
+        'Who should receive the email?',
+        'Please say the contact name, or spell the contact name, or spell the email address.',
+      ]);
       return true;
     }
 
@@ -467,7 +562,6 @@ class VoiceAssistant extends ChangeNotifier {
     String rawText,
     String normalized,
   ) async {
-    // Handle selection if we previously presented multiple matching contacts
     if (_pendingContactMatches.isNotEmpty) {
       final selected = _resolvePendingContactSelection(normalized);
       if (selected != null) {
@@ -480,28 +574,64 @@ class VoiceAssistant extends ChangeNotifier {
           normalized.contains('different')) {
         _pendingContactMatches = const [];
         await _speakPrompt(
-          'Okay. Please say another contact name, or say spell email.',
+          'Okay. Please say the contact name, spell the contact name, or spell the email address.',
         );
         return true;
       }
     }
 
-    // Explicit request to enter spelling mode
+    if (_isEnterNameSpellingCommand(normalized)) {
+      _pendingContactMatches = const [];
+      _nameSpellingEngine.restart();
+      _stateMachine.transitionTo(ConversationState.contactNameSpelling);
+      _notify();
+
+      await _speakPromptSegments([
+        'Contact name spelling mode.',
+        'Say letters or NATO words for the contact name, say space between words, delete to undo, or say search when finished.',
+      ]);
+      return true;
+    }
+
     if (_isEnterSpellingModeCommand(normalized)) {
       _pendingContactMatches = const [];
       _emailSpellingEngine.restart();
       _stateMachine.transitionTo(ConversationState.emailSpelling);
       _notify();
 
-      await _speakPrompt(
-        'Spelling mode. Say letters, NATO words, numbers, at, dot, underscore, or hyphen. '
-        'Say confirm when finished.',
-      );
+      await _speakPromptSegments([
+        'Email spelling mode.',
+        'Say letters, NATO words, numbers, at, dot, underscore, or hyphen. Say confirm when finished.',
+      ]);
       return true;
     }
 
-    // Contact lookup (supports multiple matches for disambiguation)
-    final matches = await _contactService.findMatchingContacts(normalized);
+    // Detect direct letter-by-letter contact name spelling in recipientInput
+    if (ContactNameSpellingEngine.looksLikeSpelledName(normalized)) {
+      _nameSpellingEngine.restart();
+      final spelledName = _nameSpellingEngine.processSpokenChunk(normalized).trim();
+      if (spelledName.isNotEmpty) {
+        final spelledMatches =
+            await _contactService.findBestMatchingContacts(spelledName);
+        if (spelledMatches.length == 1) {
+          _pendingContactMatches = const [];
+          return _selectMatchedContact(spelledMatches.first);
+        }
+        if (spelledMatches.length > 1) {
+          return _presentMultipleContacts(spelledMatches);
+        }
+        _stateMachine.transitionTo(ConversationState.contactNameSpelling);
+        _notify();
+        await _speakPromptSegments([
+          'I spelled: ${_nameSpellingEngine.readBackSpelledName()}.',
+          'No contact matched yet. Continue spelling, say delete, restart, or say spell email.',
+        ], slow: true);
+        return true;
+      }
+    }
+
+    // Contact lookup with pronunciation & fuzzy fallback
+    final matches = await _contactService.findBestMatchingContacts(normalized);
 
     if (matches.length == 1) {
       _pendingContactMatches = const [];
@@ -509,21 +639,7 @@ class VoiceAssistant extends ChangeNotifier {
     }
 
     if (matches.length > 1) {
-      _pendingContactMatches = matches.take(5).toList();
-      final options = <String>[];
-      for (int i = 0; i < _pendingContactMatches.length; i++) {
-        final c = _pendingContactMatches[i];
-        final emailDesc = c.hasEmail
-            ? _formatEmailForSpeech(c.firstEmail)
-            : 'no email address';
-        options.add('${i + 1}, ${c.displayName}, $emailDesc');
-      }
-      _notify();
-      await _speakPrompt(
-        'I found ${matches.length} matching contacts: ${options.join('; ')}. '
-        'Say the number or full name, or say spell email.',
-      );
-      return true;
+      return _presentMultipleContacts(matches);
     }
 
     // Check if the user directly dictated or spelled an email address
@@ -538,33 +654,55 @@ class VoiceAssistant extends ChangeNotifier {
         _stateMachine.transitionTo(ConversationState.recipientConfirmation);
         _notify();
 
-        await _speakPrompt(_emailSpellingEngine.readBackAddress());
+        await _speakRecipientConfirmationPrompt(
+          email: formatted,
+        );
         return true;
       } else if (partial.isNotEmpty) {
         _stateMachine.transitionTo(ConversationState.emailSpelling);
         _notify();
 
-        await _speakPrompt(
-          'Current email: ${_formatEmailForSpeech(partial)}. '
+        await _speakPromptSegments([
+          'Current email: ${_emailSpellingEngine.formatAddressCharactersSlowly(partial)}.',
           'Continue spelling, say delete, or say confirm.',
-        );
+        ], slow: true);
         return true;
       }
     }
 
-    await _speakPrompt(
-      'I could not find a contact named $rawText. '
-      'Please say another contact name, or say spell email.',
+    await _speakPromptSegments([
+      'I could not find a contact named $rawText.',
+      'Please say another contact name, say spell name, or say spell email.',
+    ]);
+    return true;
+  }
+
+  Future<bool> _presentMultipleContacts(List<ContactInfo> matches) async {
+    _pendingContactMatches = matches.take(5).toList();
+    final segments = <String>[
+      'I found ${matches.length} matching contacts.',
+    ];
+    for (int i = 0; i < _pendingContactMatches.length; i++) {
+      final c = _pendingContactMatches[i];
+      final emailDesc = c.hasEmail
+          ? _emailSpellingEngine.formatAddressCharactersSlowly(c.firstEmail)
+          : 'no email address';
+      segments.add('Option ${i + 1}: ${c.displayName}. Email: $emailDesc.');
+    }
+    segments.add(
+      'Say the option number or full name, or say spell name, or spell email.',
     );
+    _notify();
+    await _speakPromptSegments(segments, slow: true);
     return true;
   }
 
   Future<bool> _selectMatchedContact(ContactInfo contact) async {
     if (!contact.hasEmail || !_contactService.hasValidEmail(contact)) {
-      await _speakPrompt(
-        'I found ${contact.displayName}, but they do not have a valid email address. '
-        'Please say another name, or say spell email.',
-      );
+      await _speakPromptSegments([
+        'I found ${contact.displayName}, but they do not have a valid email address.',
+        'Please say another name, say spell name, or say spell email.',
+      ], slow: true);
       return true;
     }
 
@@ -573,11 +711,25 @@ class VoiceAssistant extends ChangeNotifier {
     _stateMachine.transitionTo(ConversationState.recipientConfirmation);
     _notify();
 
-    await _speakPrompt(
-      'I found ${contact.displayName}. '
-      '${_emailSpellingEngine.readBackGivenAddress(email)}',
+    await _speakRecipientConfirmationPrompt(
+      contactName: contact.displayName,
+      email: email,
     );
     return true;
+  }
+
+  Future<void> _speakRecipientConfirmationPrompt({
+    String? contactName,
+    required String email,
+  }) async {
+    final segments = _emailSpellingEngine.formatSlowReadbackSegments(
+      email,
+      contactName: contactName,
+    );
+    segments.add(
+      'Say confirm to continue, repeat spelling to hear it again, correct to change, or start over.',
+    );
+    await _speakPromptSegments(segments, slow: true);
   }
 
   ContactInfo? _resolvePendingContactSelection(String normalized) {
@@ -606,6 +758,100 @@ class VoiceAssistant extends ChangeNotifier {
     return null;
   }
 
+  Future<bool> _handleContactNameSpellingState(String normalized) async {
+    if (normalized == 'search' ||
+        normalized == 'find' ||
+        _isDoneOrConfirmCommand(normalized)) {
+      final spelledName = _nameSpellingEngine.getSpelledName();
+      if (spelledName.isEmpty) {
+        await _speakPrompt(
+          'No letters entered yet. Please spell the contact name, or say spell email.',
+        );
+        return true;
+      }
+
+      final matches =
+          await _contactService.findBestMatchingContacts(spelledName);
+      if (matches.length == 1) {
+        _pendingContactMatches = const [];
+        return _selectMatchedContact(matches.first);
+      }
+      if (matches.length > 1) {
+        _stateMachine.transitionTo(ConversationState.recipientInput);
+        return _presentMultipleContacts(matches);
+      }
+
+      await _speakPromptSegments([
+        'No contact found for ${_nameSpellingEngine.readBackSpelledName()}.',
+        'Say delete or restart to try spelling again, say search name, or say spell email.',
+      ], slow: true);
+      return true;
+    }
+
+    if (_isEnterSpellingModeCommand(normalized)) {
+      _emailSpellingEngine.restart();
+      _stateMachine.transitionTo(ConversationState.emailSpelling);
+      _notify();
+      await _speakPrompt(
+        'Switched to email spelling mode. Start spelling the email address.',
+      );
+      return true;
+    }
+
+    if (normalized == 'restart' ||
+        normalized == 'start over' ||
+        normalized == 'clear') {
+      _nameSpellingEngine.restart();
+      _notify();
+      await _speakPrompt('Contact name cleared. Start spelling the name.');
+      return true;
+    }
+
+    if (normalized == 'delete' ||
+        normalized == 'remove' ||
+        normalized == 'backspace' ||
+        normalized == 'delete last') {
+      _nameSpellingEngine.deleteLastCharacter();
+      final current = _nameSpellingEngine.getSpelledName();
+      _notify();
+      if (current.isEmpty) {
+        await _speakPrompt('Deleted. Name is empty. Start spelling the contact name.');
+      } else {
+        await _speakPromptSegments([
+          'Deleted.',
+          'Spelled name so far: ${_nameSpellingEngine.readBackSpelledName()}.',
+          'Continue spelling, or say search.',
+        ], slow: true);
+      }
+      return true;
+    }
+
+    if (normalized == 'repeat' || normalized == 'read back') {
+      await _speakPromptSegments([
+        'Spelled name: ${_nameSpellingEngine.readBackSpelledName()}.',
+        'Continue spelling, say delete, or say search.',
+      ], slow: true);
+      return true;
+    }
+
+    final previous = _nameSpellingEngine.getSpelledName();
+    final updated = _nameSpellingEngine.processSpokenChunk(normalized);
+    _notify();
+
+    if (updated == previous) {
+      await _speakPrompt(
+        'I did not catch that letter. Say a letter, NATO word, space, delete, or search.',
+      );
+      return true;
+    }
+
+    await _speakPromptSegments([
+      'Spelled: ${_nameSpellingEngine.readBackSpelledName()}.',
+      'Continue spelling, or say search.',
+    ], slow: true);
+    return true;
+  }
+
   Future<bool> _handleEmailSpellingState(String normalized) async {
     if (_isDoneOrConfirmCommand(normalized)) {
       final formatted = _emailSpellingEngine.getFormattedEmail();
@@ -613,7 +859,7 @@ class VoiceAssistant extends ChangeNotifier {
         _stateMachine.updateRecipient('', formatted);
         _stateMachine.transitionTo(ConversationState.recipientConfirmation);
         _notify();
-        await _speakPrompt(_emailSpellingEngine.readBackAddress());
+        await _speakRecipientConfirmationPrompt(email: formatted);
         return true;
       }
 
@@ -623,10 +869,10 @@ class VoiceAssistant extends ChangeNotifier {
           'No email address entered yet. Please spell the email address.',
         );
       } else {
-        await _speakPrompt(
-          'The email ${_formatEmailForSpeech(partial)} is incomplete. '
+        await _speakPromptSegments([
+          'The email ${_emailSpellingEngine.formatAddressCharactersSlowly(partial)} is incomplete.',
           'Please continue spelling, say delete, or say restart.',
-        );
+        ], slow: true);
       }
       return true;
     }
@@ -650,16 +896,22 @@ class VoiceAssistant extends ChangeNotifier {
       if (current.isEmpty) {
         await _speakPrompt('Deleted. Email is now empty. Start spelling.');
       } else {
-        await _speakPrompt(
-          'Deleted last character. Current email: ${_formatEmailForSpeech(current)}. '
+        await _speakPromptSegments([
+          'Deleted last character.',
+          'Current email: ${_emailSpellingEngine.formatAddressCharactersSlowly(current)}.',
           'Continue spelling or say confirm.',
-        );
+        ], slow: true);
       }
       return true;
     }
 
     if (normalized == 'repeat' || normalized == 'read back') {
-      await _speakPrompt(_emailSpellingEngine.readBackAddress());
+      await _speakPromptSegments(
+        _emailSpellingEngine.formatSlowReadbackSegments(
+          _emailSpellingEngine.getPartialAddress(),
+        ),
+        slow: true,
+      );
       return true;
     }
 
@@ -682,25 +934,39 @@ class VoiceAssistant extends ChangeNotifier {
       _stateMachine.updateRecipient('', formatted);
       _stateMachine.transitionTo(ConversationState.recipientConfirmation);
       _notify();
-      await _speakPrompt(_emailSpellingEngine.readBackAddress());
+      await _speakRecipientConfirmationPrompt(email: formatted);
       return true;
     }
 
-    await _speakPrompt(
-      'Current email: ${_formatEmailForSpeech(updated)}. '
+    await _speakPromptSegments([
+      'Current email: ${_emailSpellingEngine.formatAddressCharactersSlowly(updated)}.',
       'Continue spelling or say confirm.',
-    );
+    ], slow: true);
     return true;
   }
 
   Future<bool> _handleRecipientConfirmationState(String normalized) async {
+    if (normalized == 'repeat' ||
+        normalized.contains('repeat spelling') ||
+        normalized.contains('hear again') ||
+        normalized.contains('spell again') ||
+        normalized == 'read back') {
+      final ctx = _stateMachine.context;
+      await _speakRecipientConfirmationPrompt(
+        contactName: ctx.recipientName.isEmpty ? null : ctx.recipientName,
+        email: ctx.recipientEmail,
+      );
+      return true;
+    }
+
     if (_isAffirmativeConfirmation(normalized)) {
       _stateMachine.confirmRecipient();
       _stateMachine.transitionTo(ConversationState.subjectInput);
       _notify();
-      await _speakPrompt(
-        'Recipient confirmed. What is the subject of the email?',
-      );
+      await _speakPromptSegments([
+        'Recipient confirmed.',
+        'What is the subject of the email?',
+      ]);
       return true;
     }
 
@@ -712,15 +978,18 @@ class VoiceAssistant extends ChangeNotifier {
       if (partial.isEmpty) {
         await _speakPrompt('Cleared. Please spell the email address.');
       } else {
-        await _speakPrompt(
-          'Deleted last character. Current email: ${_formatEmailForSpeech(partial)}. '
+        await _speakPromptSegments([
+          'Deleted last character.',
+          'Current email: ${_emailSpellingEngine.formatAddressCharactersSlowly(partial)}.',
           'Continue spelling or say confirm.',
-        );
+        ], slow: true);
       }
       return true;
     }
 
-    if (_isCorrectionOrNegative(normalized)) {
+    if (_isCorrectionOrNegative(normalized) ||
+        normalized == 'start over' ||
+        normalized == 'restart') {
       _pendingContactMatches = const [];
       if (_stateMachine.context.recipientName.isEmpty &&
           normalized.contains('spell')) {
@@ -732,20 +1001,21 @@ class VoiceAssistant extends ChangeNotifier {
       }
 
       _emailSpellingEngine.restart();
+      _nameSpellingEngine.restart();
       _stateMachine.updateRecipient('', '');
       _stateMachine.transitionTo(ConversationState.recipientInput);
       _notify();
-      await _speakPrompt(
-        'Okay, let us choose the recipient again. '
-        'Say a contact name, or say spell email.',
-      );
+      await _speakPromptSegments([
+        'Okay, let us choose the recipient again.',
+        'Please say the contact name, spell the contact name, or spell the email address.',
+      ]);
       return true;
     }
 
-    await _speakPrompt(
-      _emailSpellingEngine.readBackGivenAddress(
-        _stateMachine.context.recipientEmail,
-      ),
+    final ctx = _stateMachine.context;
+    await _speakRecipientConfirmationPrompt(
+      contactName: ctx.recipientName.isEmpty ? null : ctx.recipientName,
+      email: ctx.recipientEmail,
     );
     return true;
   }
@@ -761,9 +1031,11 @@ class VoiceAssistant extends ChangeNotifier {
     _stateMachine.transitionTo(ConversationState.subjectConfirmation);
     _notify();
 
-    await _speakPrompt(
-      'The subject is: $subject. Say confirm to continue, or say correct to change it.',
-    );
+    await _speakPromptSegments([
+      'The subject is:',
+      subject,
+      'Say confirm to continue, or say correct to change it.',
+    ]);
     return true;
   }
 
@@ -772,10 +1044,10 @@ class VoiceAssistant extends ChangeNotifier {
       _stateMachine.confirmSubject();
       _stateMachine.transitionTo(ConversationState.bodyInput);
       _notify();
-      await _speakPrompt(
-        'Subject confirmed. Please dictate your message body. '
-        'You can speak in multiple segments. Say done when finished.',
-      );
+      await _speakPromptSegments([
+        'Subject confirmed.',
+        'Please dictate your message body. You can speak in multiple segments. Say done when finished.',
+      ]);
       return true;
     }
 
@@ -787,10 +1059,11 @@ class VoiceAssistant extends ChangeNotifier {
       return true;
     }
 
-    await _speakPrompt(
-      'The subject is: ${_stateMachine.context.subject}. '
+    await _speakPromptSegments([
+      'The subject is:',
+      _stateMachine.context.subject,
       'Say confirm to keep it, or say correct to change it.',
-    );
+    ]);
     return true;
   }
 
@@ -807,11 +1080,11 @@ class VoiceAssistant extends ChangeNotifier {
       }
       _stateMachine.transitionTo(ConversationState.bodyReview);
       _notify();
-      await _speakPrompt(
-        'Your complete message is: ${_stateMachine.context.messageBody}. '
-        'Say confirm to continue to final review, add more to keep dictating, '
-        'delete last to remove the last part, or restart body to start over.',
-      );
+      await _speakPromptSegments([
+        'Your complete message is:',
+        _stateMachine.context.messageBody,
+        'Say confirm to continue to final review, add more to keep dictating, delete last to remove the last part, or restart body to start over.',
+      ]);
       return true;
     }
 
@@ -825,10 +1098,11 @@ class VoiceAssistant extends ChangeNotifier {
           'No message segments recorded yet. Please dictate your message.',
         );
       } else {
-        await _speakPrompt(
-          'Your last segment was: ${segments.last}. '
+        await _speakPromptSegments([
+          'Your last segment was:',
+          segments.last,
           'Continue dictating, or say done.',
-        );
+        ]);
       }
       return true;
     }
@@ -850,11 +1124,11 @@ class VoiceAssistant extends ChangeNotifier {
           'Please dictate your message.',
         );
       } else {
-        await _speakPrompt(
-          'Deleted the last segment. '
-          'Last remaining segment is: ${_stateMachine.context.messageSegments.last}. '
+        await _speakPromptSegments([
+          'Deleted the last segment.',
+          'Last remaining segment is: ${_stateMachine.context.messageSegments.last}.',
           'Continue dictating, or say done.',
-        );
+        ]);
       }
       return true;
     }
@@ -875,10 +1149,11 @@ class VoiceAssistant extends ChangeNotifier {
       if (_stateMachine.context.messageBody.isEmpty) {
         await _speakPrompt('Your message body is empty.');
       } else {
-        await _speakPrompt(
-          'Current message: ${_stateMachine.context.messageBody}. '
+        await _speakPromptSegments([
+          'Current message:',
+          _stateMachine.context.messageBody,
           'Continue dictating, or say done.',
-        );
+        ]);
       }
       return true;
     }
@@ -896,7 +1171,7 @@ class VoiceAssistant extends ChangeNotifier {
       _stateMachine.confirmMessage();
       _stateMachine.transitionTo(ConversationState.finalReview);
       _notify();
-      await _speakPrompt(_buildFinalReviewPrompt());
+      await _speakPromptSegments(_buildFinalReviewSegments(), slow: true);
       return true;
     }
 
@@ -919,10 +1194,11 @@ class VoiceAssistant extends ChangeNotifier {
           'Message body is now empty. Please dictate your message.',
         );
       } else {
-        await _speakPrompt(
-          'Deleted last segment. Updated message: ${_stateMachine.context.messageBody}. '
+        await _speakPromptSegments([
+          'Deleted last segment.',
+          'Updated message: ${_stateMachine.context.messageBody}.',
           'Say confirm, add more, or restart body.',
-        );
+        ]);
       }
       return true;
     }
@@ -938,10 +1214,11 @@ class VoiceAssistant extends ChangeNotifier {
       return true;
     }
 
-    await _speakPrompt(
-      'Your message is: ${_stateMachine.context.messageBody}. '
+    await _speakPromptSegments([
+      'Your message is:',
+      _stateMachine.context.messageBody,
       'Say confirm, add more, delete last, or restart body.',
-    );
+    ]);
     return true;
   }
 
@@ -952,21 +1229,23 @@ class VoiceAssistant extends ChangeNotifier {
         normalized == 'ready') {
       _stateMachine.transitionTo(ConversationState.readyToSend);
       _notify();
-      await _speakPrompt(
-        'Your email is ready. Tap the large Send Email button on the screen, '
-        'or say open email app to launch your email composer.',
-      );
+      await _speakPromptSegments([
+        'Your email is ready.',
+        'Tap the large Send Email button on the screen, or say open email app to launch your email composer.',
+      ]);
       return true;
     }
 
     if (normalized.contains('recipient') || normalized.contains('to')) {
       _emailSpellingEngine.restart();
+      _nameSpellingEngine.restart();
       _pendingContactMatches = const [];
       _stateMachine.transitionTo(ConversationState.recipientInput);
       _notify();
-      await _speakPrompt(
-        'Who should receive the email? Say a contact name, or say spell email.',
-      );
+      await _speakPromptSegments([
+        'Who should receive the email?',
+        'Please say the contact name, spell the contact name, or spell the email address.',
+      ]);
       return true;
     }
 
@@ -987,7 +1266,7 @@ class VoiceAssistant extends ChangeNotifier {
       return true;
     }
 
-    await _speakPrompt(_buildFinalReviewPrompt());
+    await _speakPromptSegments(_buildFinalReviewSegments(), slow: true);
     return true;
   }
 
@@ -1007,15 +1286,18 @@ class VoiceAssistant extends ChangeNotifier {
     if (normalized.contains('review') || normalized.contains('back')) {
       _stateMachine.transitionTo(ConversationState.finalReview);
       _notify();
-      await _speakPrompt(_buildFinalReviewPrompt());
+      await _speakPromptSegments(_buildFinalReviewSegments(), slow: true);
       return true;
     }
 
     if (normalized.contains('recipient')) {
       _emailSpellingEngine.restart();
+      _nameSpellingEngine.restart();
       _stateMachine.transitionTo(ConversationState.recipientInput);
       _notify();
-      await _speakPrompt('Say a contact name, or say spell email.');
+      await _speakPrompt(
+        'Please say the contact name, spell the contact name, or spell the email address.',
+      );
       return true;
     }
 
@@ -1040,23 +1322,35 @@ class VoiceAssistant extends ChangeNotifier {
     return true;
   }
 
-  String _buildFinalReviewPrompt() {
+  List<String> _buildFinalReviewSegments() {
     final ctx = _stateMachine.context;
-    final recipientLabel = ctx.recipientName.isNotEmpty
-        ? '${ctx.recipientName}, ${_formatEmailForSpeech(ctx.recipientEmail)}'
-        : _formatEmailForSpeech(ctx.recipientEmail);
-    return 'Final review. To: $recipientLabel. '
-        'Subject: ${ctx.subject}. '
-        'Message: ${ctx.messageBody}. '
-        'Say confirm to open the Send screen, or say change recipient, change subject, or change body.';
+    final segments = <String>['Final review.'];
+    if (ctx.recipientName.isNotEmpty) {
+      segments.add('To: ${ctx.recipientName}.');
+    }
+    segments.add(
+      'Email: ${_emailSpellingEngine.formatAddressCharactersSlowly(ctx.recipientEmail)}.',
+    );
+    segments.add('Subject: ${ctx.subject}.');
+    segments.add('Message: ${ctx.messageBody}.');
+    segments.add(
+      'Say confirm to open the Send screen, or say change recipient, change subject, or change body.',
+    );
+    return segments;
   }
 
   Future<void> _handleHelpForCurrentState() async {
     switch (state) {
       case ConversationState.recipientInput:
         await _speakPrompt(
-          'Say the name of a contact, or say spell email to spell an address. '
-          'You can also say repeat or cancel.',
+          'Say the name of a contact, say spell name to spell their name, '
+          'or say spell email to spell an address. You can also say repeat or cancel.',
+        );
+        break;
+      case ConversationState.contactNameSpelling:
+        await _speakPrompt(
+          'Spell the contact name using letters or NATO words, say space between words, '
+          'delete to undo, restart to clear, or search when finished.',
         );
         break;
       case ConversationState.emailSpelling:
@@ -1067,6 +1361,10 @@ class VoiceAssistant extends ChangeNotifier {
         );
         break;
       case ConversationState.recipientConfirmation:
+        await _speakPrompt(
+          'Say confirm to accept, repeat spelling to hear it again, correct to change, or cancel.',
+        );
+        break;
       case ConversationState.subjectConfirmation:
         await _speakPrompt('Say confirm to accept, correct to change, or cancel.');
         break;
@@ -1107,6 +1405,7 @@ class VoiceAssistant extends ChangeNotifier {
 
   Future<void> _performCancel() async {
     _emailSpellingEngine.reset();
+    _nameSpellingEngine.restart();
     _stateMachine.resetContext();
     _pendingContactMatches = const [];
     _stateMachine.transitionTo(ConversationState.cancelled);
@@ -1122,8 +1421,13 @@ class VoiceAssistant extends ChangeNotifier {
   }
 
   Future<void> _repeatLastPrompt() async {
-    if (_lastPrompt.isNotEmpty) {
-      await _speakPrompt(_lastPrompt);
+    if (_lastPromptSegments.isNotEmpty) {
+      await _speakPromptSegments(
+        _lastPromptSegments,
+        slow: _lastPromptSlow,
+      );
+    } else if (_lastPrompt.isNotEmpty) {
+      await _speakPrompt(_lastPrompt, slow: _lastPromptSlow);
     } else {
       await _speakPrompt('I am listening. You can say Send Email or Help.');
     }
@@ -1136,10 +1440,13 @@ class VoiceAssistant extends ChangeNotifier {
     _notify();
 
     if (_consecutiveSilenceCount > _maxSilentRetries) {
-      _statusMessage = 'Paused due to silence. Tap screen or Listen to continue.';
+      _isPausedForTap = true;
+      _statusMessage =
+          'Paused due to silence. Your progress is saved. Tap Listen to continue.';
       _notify();
       await _speakPrompt(
-        'I did not hear anything. Tap the screen when you are ready to speak.',
+        'I did not hear anything. Your progress is saved. '
+        'Tap the button on the screen when you are ready to speak.',
       );
       return;
     }
@@ -1162,48 +1469,78 @@ class VoiceAssistant extends ChangeNotifier {
     _isListening = false;
     _notify();
 
-    if (_stt.isLastErrorSilence) {
+    final errorType = _stt.lastErrorType;
+
+    if (errorType == STTErrorType.silence) {
       await _onSilenceTimeout();
+      return;
+    }
+
+    if (errorType == STTErrorType.permission) {
+      _microphoneDenied = true;
+      _statusMessage = 'Microphone permission is required.';
+      _notify();
+      await _speakPrompt(
+        'Microphone permission is required to listen. '
+        'Your draft is saved. Please grant microphone permission on the screen.',
+      );
       return;
     }
 
     _consecutiveErrorCount++;
     if (_consecutiveErrorCount > _maxErrorRetries) {
-      await _enterErrorRecovery(
-        'Speech recognition is having trouble. Tap Listen on the screen to try again.',
+      _isPausedForTap = true;
+      await _recoverAtCurrentStep(
+        'Speech recognition is having trouble. Your progress is saved. '
+        'Tap Listen on the screen to try again.',
       );
       return;
     }
 
-    await _speakPrompt('Sorry, I could not hear that clearly. Please try again.');
+    // Preserve current step and all confirmed context; explain problem and retry.
+    switch (errorType) {
+      case STTErrorType.network:
+        await _speakPrompt(
+          'Network error during speech recognition. '
+          'Please check your connection and try again.',
+        );
+        break;
+      case STTErrorType.audio:
+        await _speakPrompt(
+          'Microphone audio error. Please check your microphone and try again.',
+        );
+        break;
+      case STTErrorType.language:
+        _stt.setLocale(null);
+        await _speakPrompt(
+          'The selected speech language was unavailable. '
+          'Switching to default language. Please try again.',
+        );
+        break;
+      case STTErrorType.busy:
+      case STTErrorType.client:
+      case STTErrorType.unavailable:
+      case STTErrorType.unknown:
+      case STTErrorType.none:
+      case STTErrorType.silence:
+      case STTErrorType.permission:
+        await _speakPrompt(
+          'Sorry, speech recognition had a problem. Please try again.',
+        );
+        break;
+    }
+
     if (!_isDisposed) {
       await _listenForCurrentState();
     }
   }
 
-  Future<void> _enterErrorRecovery(String message) async {
+  /// Explains a recovery message without wiping confirmed recipient, subject, or body.
+  Future<void> _recoverAtCurrentStep(String message) async {
     await _stopListeningQuietly();
-    _stateMachine.enterError();
     _statusMessage = message;
     _notify();
     await _speakPrompt(message);
-    if (_isDisposed) return;
-
-    _stateMachine.transitionTo(ConversationState.idle);
-    _stateMachine.transitionTo(ConversationState.listeningCommand);
-    _notify();
-  }
-
-  String _formatEmailForSpeech(String email) {
-    if (email.isEmpty) return 'empty';
-    return email
-        .replaceAll('@', ' at ')
-        .replaceAll('.', ' dot ')
-        .replaceAll('_', ' underscore ')
-        .replaceAll('-', ' hyphen ')
-        .replaceAll('+', ' plus ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
   }
 
   bool _looksLikeSpokenOrDirectEmail(String normalized) {
@@ -1213,8 +1550,18 @@ class VoiceAssistant extends ChangeNotifier {
         _emailSpellingEngine.validateEmail(normalized);
   }
 
+  bool _isEnterNameSpellingCommand(String normalized) {
+    return normalized == 'spell name' ||
+        normalized == 'spell contact' ||
+        normalized == 'spell contact name' ||
+        normalized == 'spell their name' ||
+        normalized.contains('spell the name');
+  }
+
   bool _isEnterSpellingModeCommand(String normalized) {
-    return normalized.contains('spell') ||
+    return normalized == 'spell' ||
+        normalized.contains('spell email') ||
+        normalized.contains('spell address') ||
         normalized == 'type email' ||
         normalized == 'enter email';
   }
@@ -1314,6 +1661,7 @@ class VoiceAssistant extends ChangeNotifier {
       _tts.dispose();
       _contactService.dispose();
       _emailSpellingEngine.reset();
+      _nameSpellingEngine.restart();
       _stateMachine.dispose();
       _gmailService.dispose();
     }

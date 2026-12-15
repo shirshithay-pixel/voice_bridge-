@@ -367,6 +367,70 @@ class EmailSpellingEngine {
     return buffer.toString();
   }
 
+  /// Format an email address into distinct spoken segments with explicit
+  /// symbol pronunciation and natural pauses for slow TTS readbacks.
+  List<String> formatSlowReadbackSegments(
+    String email, {
+    String? contactName,
+  }) {
+    if (email.isEmpty) {
+      return const ['No email address has been entered.'];
+    }
+
+    final segments = <String>[];
+    if (contactName != null && contactName.trim().isNotEmpty) {
+      segments.add('Selected contact: ${contactName.trim()}.');
+    }
+
+    if (email.contains('@')) {
+      final parts = email.split('@');
+      final localSpoken = _formatCharactersWithPauses(parts[0]);
+      final domainSpoken = _formatCharactersWithPauses(parts.sublist(1).join('@'));
+      segments.add('Email address: $localSpoken.');
+      segments.add('at');
+      segments.add('$domainSpoken.');
+    } else {
+      segments.add('Email address so far: ${_formatCharactersWithPauses(email)}.');
+    }
+
+    return segments;
+  }
+
+  /// Format a raw email string slowly character-by-character for inline prompts
+  String formatAddressCharactersSlowly(String email) {
+    if (email.isEmpty) return 'empty';
+    if (!email.contains('@')) {
+      return _formatCharactersWithPauses(email);
+    }
+    final parts = email.split('@');
+    return '${_formatCharactersWithPauses(parts[0])}, at, ${_formatCharactersWithPauses(parts.sublist(1).join('@'))}';
+  }
+
+  String _formatCharactersWithPauses(String segment) {
+    const numNames = [
+      'zero', 'one', 'two', 'three', 'four',
+      'five', 'six', 'seven', 'eight', 'nine',
+    ];
+    final tokens = <String>[];
+    for (int i = 0; i < segment.length; i++) {
+      final char = segment[i];
+      if (char == '.') {
+        tokens.add('dot');
+      } else if (char == '_') {
+        tokens.add('underscore');
+      } else if (char == '-') {
+        tokens.add('hyphen');
+      } else if (char == '+') {
+        tokens.add('plus');
+      } else if (char.codeUnitAt(0) >= 48 && char.codeUnitAt(0) <= 57) {
+        tokens.add(numNames[int.parse(char)]);
+      } else {
+        tokens.add(char.toUpperCase());
+      }
+    }
+    return tokens.join(', ');
+  }
+
   void _appendSpokenCharacters(String segment, StringBuffer buffer) {
     const numNames = [
       'zero', 'one', 'two', 'three', 'four',
@@ -406,5 +470,138 @@ class EmailSpellingEngine {
       return 'Spelling local part: $_partialEmail';
     }
     return 'Spelling complete email: $_partialEmail';
+  }
+}
+
+/// Contact Name Spelling Engine.
+/// Reconstructs a contact name spoken character by character (including NATO
+/// phonetic words, "X as in Y" phrases, and "space" between words).
+class ContactNameSpellingEngine {
+  String _spelledName = '';
+
+  /// Process a spoken chunk of letters / NATO words / "space" / delete / clear.
+  String processSpokenChunk(String chunk) {
+    final normalized = chunk.toLowerCase().trim();
+    if (normalized.isEmpty) return _spelledName;
+
+    if (normalized == 'delete' ||
+        normalized == 'remove' ||
+        normalized == 'backspace' ||
+        normalized == 'delete last') {
+      deleteLastCharacter();
+      return _spelledName;
+    }
+
+    if (normalized == 'restart' ||
+        normalized == 'start over' ||
+        normalized == 'clear') {
+      restart();
+      return _spelledName;
+    }
+
+    final directPhrase = EmailSpellingEngine._letterNames[normalized];
+    if (directPhrase != null) {
+      _spelledName += directPhrase;
+      return _spelledName;
+    }
+
+    final tokens = normalized
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+
+    for (int i = 0; i < tokens.length; i++) {
+      final token = tokens[i];
+      if (i + 3 < tokens.length &&
+          tokens[i + 1] == 'as' &&
+          tokens[i + 2] == 'in') {
+        final fourWord = '${tokens[i]} as in ${tokens[i + 3]}';
+        final match = EmailSpellingEngine._letterNames[fourWord];
+        if (match != null) {
+          _spelledName += match;
+          i += 3;
+          continue;
+        }
+      }
+
+      if (token == 'space' || token == 'blank') {
+        if (_spelledName.isNotEmpty && !_spelledName.endsWith(' ')) {
+          _spelledName += ' ';
+        }
+        continue;
+      }
+
+      final letter = EmailSpellingEngine._natoPhonetic[token];
+      if (letter != null) {
+        _spelledName += letter;
+      }
+    }
+
+    return _spelledName;
+  }
+
+  /// Returns true if [input] looks like character-by-character name spelling
+  /// (e.g. "p r i y a" or "papa romeo india"), rather than a full spoken name.
+  static bool looksLikeSpelledName(String input) {
+    final normalized = input.toLowerCase().trim();
+    if (normalized.isEmpty || normalized.contains('@')) return false;
+
+    final tokens = normalized
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+    if (tokens.length < 2) return false;
+
+    int recognizedCount = 0;
+    for (int i = 0; i < tokens.length; i++) {
+      final token = tokens[i];
+      if (i + 3 < tokens.length &&
+          tokens[i + 1] == 'as' &&
+          tokens[i + 2] == 'in' &&
+          EmailSpellingEngine._letterNames
+              .containsKey('${tokens[i]} as in ${tokens[i + 3]}')) {
+        recognizedCount++;
+        i += 3;
+        continue;
+      }
+      if (token == 'space' ||
+          EmailSpellingEngine._natoPhonetic.containsKey(token)) {
+        recognizedCount++;
+      } else {
+        return false;
+      }
+    }
+    return recognizedCount >= 2;
+  }
+
+  /// Current reconstructed contact name
+  String getSpelledName() => _spelledName.trim();
+
+  /// Spoken readback of the spelled characters
+  String readBackSpelledName() {
+    final trimmed = _spelledName.trim();
+    if (trimmed.isEmpty) return 'No letters entered yet.';
+    final parts = <String>[];
+    for (int i = 0; i < trimmed.length; i++) {
+      final ch = trimmed[i];
+      if (ch == ' ') {
+        parts.add('space');
+      } else {
+        parts.add(ch);
+      }
+    }
+    return parts.join(', ');
+  }
+
+  /// Delete the last character
+  void deleteLastCharacter() {
+    if (_spelledName.isNotEmpty) {
+      _spelledName = _spelledName.substring(0, _spelledName.length - 1);
+    }
+  }
+
+  /// Clear the spelled name
+  void restart() {
+    _spelledName = '';
   }
 }

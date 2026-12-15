@@ -20,7 +20,7 @@ void main() {
     expect(find.byType(MainScreen), findsOneWidget);
   });
 
-  testWidgets('MainScreen displays status and accessible Listen button',
+  testWidgets('MainScreen displays LISTENING when active and never shows TAP TO LISTEN during auto-listening',
       (WidgetTester tester) async {
     var listened = false;
     await tester.pumpWidget(
@@ -33,6 +33,7 @@ void main() {
           ),
           statusMessage: 'Say Send Email or Help.',
           isListening: true,
+          isAutoListeningActive: true,
           onListenPressed: () => listened = true,
         ),
       ),
@@ -40,10 +41,42 @@ void main() {
 
     expect(find.text('VoiceFirst Assistant'), findsOneWidget);
     expect(find.text('LISTENING...'), findsOneWidget);
+    expect(find.text('TAP TO LISTEN'), findsNothing);
     expect(find.text('To: alice@example.com'), findsOneWidget);
     expect(find.text('Subject: Meeting'), findsOneWidget);
 
-    await tester.tap(find.text('LISTENING...'));
+    // When speaking in auto-listening workflow, must NOT show LISTENING or TAP TO LISTEN
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MainScreen(
+          state: ConversationState.listeningCommand,
+          statusMessage: 'Speaking...',
+          isListening: false,
+          isSpeaking: true,
+          isAutoListeningActive: true,
+          onListenPressed: () => listened = true,
+        ),
+      ),
+    );
+    expect(find.text('LISTENING...'), findsNothing);
+    expect(find.text('TAP TO LISTEN'), findsNothing);
+    expect(find.text('SPEAKING...'), findsOneWidget);
+
+    // Only when paused (not auto-listening) does TAP TO LISTEN appear and invoke callback
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MainScreen(
+          state: ConversationState.listeningCommand,
+          statusMessage: 'Paused.',
+          isListening: false,
+          isSpeaking: false,
+          isAutoListeningActive: false,
+          onListenPressed: () => listened = true,
+        ),
+      ),
+    );
+    expect(find.text('TAP TO LISTEN'), findsOneWidget);
+    await tester.tap(find.text('TAP TO LISTEN'));
     expect(listened, isTrue);
   });
 

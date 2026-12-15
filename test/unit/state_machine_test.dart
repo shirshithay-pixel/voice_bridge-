@@ -187,6 +187,12 @@ void main() {
       expect(machine.transitionTo(ConversationState.recipientInput), isTrue);
     });
 
+    test('recipientInput -> contactNameSpelling -> recipientConfirmation', () {
+      advanceTo(machine, ConversationState.recipientInput);
+      expect(machine.transitionTo(ConversationState.contactNameSpelling), isTrue);
+      expect(machine.transitionTo(ConversationState.recipientConfirmation), isTrue);
+    });
+
     test('recipientInput -> emailSpelling', () {
       advanceTo(machine, ConversationState.recipientInput);
       expect(machine.transitionTo(ConversationState.emailSpelling), isTrue);

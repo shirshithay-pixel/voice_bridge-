@@ -158,6 +158,7 @@ class _VoiceFirstHomePageState extends State<VoiceFirstHomePage>
           lastHeardText: _voiceAssistant.lastHeardText,
           isListening: _voiceAssistant.isListening,
           isSpeaking: _voiceAssistant.isSpeaking,
+          isAutoListeningActive: _voiceAssistant.isAutoListeningActive,
           microphoneDenied: _voiceAssistant.microphoneDenied,
           onListenPressed: _voiceAssistant.resumeListening,
           onCancelPressed: _voiceAssistant.cancelComposition,

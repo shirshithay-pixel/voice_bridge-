@@ -1,58 +1,93 @@
 /// Text-to-Speech Service for voice feedback.
-/// Handles all spoken output for the voice-first assistant using flutter_tts.
+/// Handles all spoken output for the voice-first assistant using flutter_tts,
+/// with centralized rate configuration and inter-segment pauses.
 library;
 
 import 'dart:async';
 
 import 'package:flutter_tts/flutter_tts.dart';
 
+import 'voice_config.dart';
+
 /// Text-to-Speech Service for voice feedback
 /// Handles all spoken output for the voice-first assistant
 class TTSService {
-  final FlutterTts _tts = FlutterTts();
+  final VoiceConfig _config;
+  FlutterTts? _tts;
   bool _isInitialized = false;
   bool _isSpeaking = false;
+  bool _stopRequested = false;
+  double _speechRate;
+  double? _appliedRate;
   Completer<void>? _speakCompleter;
 
-  /// Initialize the TTS engine
-  /// Sets up language support for English and Hindi
+  TTSService({VoiceConfig config = const VoiceConfig()})
+      : _config = config,
+        _speechRate = config.ttsSpeechRate;
+
+  /// Current configured default speech rate
+  double get speechRate => _speechRate;
+
+  /// Update the default speech rate (0.0 slowest to 1.0 fastest)
+  Future<void> setSpeechRate(double rate) async {
+    _speechRate = rate.clamp(0.1, 1.0);
+    if (_isInitialized && _tts != null) {
+      await _applyRateIfNeeded(_speechRate);
+    }
+  }
+
+  /// Initialize the TTS engine.
+  /// Sets up language support for Indian English / US English, with Hindi fallback.
   Future<void> initialize() async {
+    final tts = _tts ??= FlutterTts();
     try {
-      await _configureEngine('en-US');
+      await _configureEngine(tts, 'en-IN');
       _isInitialized = true;
-    } catch (e) {
-      // If primary language fails, try Hindi as backup
+    } catch (_) {
       try {
-        await _configureEngine('hi-IN');
+        await _configureEngine(tts, 'en-US');
         _isInitialized = true;
-      } catch (e2) {
-        _isInitialized = false;
+      } catch (_) {
+        try {
+          await _configureEngine(tts, 'hi-IN');
+          _isInitialized = true;
+        } catch (_) {
+          _isInitialized = false;
+        }
       }
     }
   }
 
-  Future<void> _configureEngine(String language) async {
-    await _tts.setLanguage(language);
-    await _tts.setVolume(1.0);
-    await _tts.setSpeechRate(0.5);
-    await _tts.setPitch(1.0);
-    await _tts.awaitSpeakCompletion(true);
+  Future<void> _configureEngine(FlutterTts tts, String language) async {
+    await tts.setLanguage(language);
+    await tts.setVolume(_config.ttsVolume);
+    await tts.setSpeechRate(_speechRate);
+    _appliedRate = _speechRate;
+    await tts.setPitch(_config.ttsPitch);
+    await tts.awaitSpeakCompletion(true);
 
-    _tts.setStartHandler(() {
+    tts.setStartHandler(() {
       _isSpeaking = true;
     });
 
-    _tts.setCompletionHandler(() {
+    tts.setCompletionHandler(() {
       _completeSpeaking();
     });
 
-    _tts.setCancelHandler(() {
+    tts.setCancelHandler(() {
       _completeSpeaking();
     });
 
-    _tts.setErrorHandler((msg) {
+    tts.setErrorHandler((msg) {
       _completeSpeaking();
     });
+  }
+
+  Future<void> _applyRateIfNeeded(double targetRate) async {
+    final tts = _tts;
+    if (tts == null || _appliedRate == targetRate) return;
+    await tts.setSpeechRate(targetRate);
+    _appliedRate = targetRate;
   }
 
   void _completeSpeaking() {
@@ -65,12 +100,17 @@ class TTSService {
   }
 
   /// Speak a message through TTS without blocking caller on completion handlers
-  Future<void> speak(String message) async {
-    if (!_isInitialized || message.trim().isEmpty) return;
+  Future<void> speak(String message, {bool slow = false}) async {
+    final tts = _tts;
+    if (!_isInitialized || tts == null || message.trim().isEmpty) return;
 
     try {
+      _stopRequested = false;
+      await _applyRateIfNeeded(
+        slow ? _config.ttsSlowReadbackRate : _speechRate,
+      );
       _isSpeaking = true;
-      await _tts.speak(message);
+      await tts.speak(message);
     } catch (e) {
       _completeSpeaking();
     }
@@ -78,29 +118,31 @@ class TTSService {
 
   /// Speak a message and wait until speaking finishes.
   /// Use this when TTS must finish completely before starting STT.
-  Future<void> speakAndWait(String message) async {
-    if (!_isInitialized || message.trim().isEmpty) return;
+  Future<void> speakAndWait(String message, {bool slow = false}) async {
+    final tts = _tts;
+    if (!_isInitialized || tts == null || message.trim().isEmpty) return;
 
     if (_isSpeaking) {
       await stop();
     }
 
+    _stopRequested = false;
     final completer = Completer<void>();
     _speakCompleter = completer;
     _isSpeaking = true;
 
     try {
-      final result = await _tts.speak(message);
+      await _applyRateIfNeeded(
+        slow ? _config.ttsSlowReadbackRate : _speechRate,
+      );
+      final result = await tts.speak(message);
       if (result == 0) {
         _completeSpeaking();
         return;
       }
       if (!completer.isCompleted) {
-        // awaitSpeakCompletion(true) normally waits until done, and the
-        // completion/cancel/error handlers also resolve this completer.
-        // The timeout protects against platform handler misses.
         await completer.future.timeout(
-          const Duration(seconds: 45),
+          const Duration(seconds: 60),
           onTimeout: () {
             _completeSpeaking();
           },
@@ -116,15 +158,43 @@ class TTSService {
     }
   }
 
+  /// Speak multiple segments with clear short pauses between them.
+  Future<void> speakSegmentsAndWait(
+    List<String> segments, {
+    Duration? pauseBetween,
+    bool slow = false,
+  }) async {
+    final nonEmpty =
+        segments.map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    if (nonEmpty.isEmpty) return;
+
+    final gap = pauseBetween ?? _config.ttsShortPause;
+    _stopRequested = false;
+
+    for (int i = 0; i < nonEmpty.length; i++) {
+      if (!_isInitialized || _stopRequested) break;
+      await speakAndWait(nonEmpty[i], slow: slow);
+      if (_stopRequested) break;
+      if (i < nonEmpty.length - 1 && gap > Duration.zero) {
+        await Future.delayed(gap);
+      }
+    }
+  }
+
   /// Check if currently speaking
   bool get isSpeaking => _isSpeaking;
 
   /// Stop any ongoing speech
   Future<void> stop() async {
-    if (!_isInitialized) return;
+    _stopRequested = true;
+    final tts = _tts;
+    if (!_isInitialized || tts == null) {
+      _completeSpeaking();
+      return;
+    }
 
     try {
-      await _tts.stop();
+      await tts.stop();
     } catch (_) {
       // Ignore platform stop errors while resetting local speaking state
     } finally {
@@ -137,7 +207,12 @@ class TTSService {
 
   /// Dispose resources
   void dispose() {
-    _tts.stop();
+    _stopRequested = true;
+    try {
+      _tts?.stop();
+    } catch (_) {
+      // Ignore dispose stop errors
+    }
     _completeSpeaking();
     _isInitialized = false;
   }

@@ -258,4 +258,23 @@ void main() {
       expect(engine.getPartialAddress(), 'C');
     });
   });
+
+  group('ContactNameSpellingEngine', () {
+    test('reconstructs contact name from letters, NATO words, and space', () {
+      final nameEngine = ContactNameSpellingEngine();
+      nameEngine.processSpokenChunk('k');
+      nameEngine.processSpokenChunk('alpha');
+      nameEngine.processSpokenChunk('romeo');
+      nameEngine.processSpokenChunk('t');
+      nameEngine.processSpokenChunk('space');
+      nameEngine.processSpokenChunk('r a o');
+      expect(nameEngine.getSpelledName(), 'KART RAO');
+
+      nameEngine.restart();
+      nameEngine.processSpokenChunk('p r i y a');
+      expect(nameEngine.getSpelledName(), 'PRIYA');
+      expect(ContactNameSpellingEngine.looksLikeSpelledName('p r i y a'), isTrue);
+      expect(ContactNameSpellingEngine.looksLikeSpelledName('Priya'), isFalse);
+    });
+  });
 }

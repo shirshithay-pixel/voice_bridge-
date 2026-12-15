@@ -10,13 +10,25 @@ import 'package:voice_first_assistant/features/voice_assistant/voice_assistant.d
 
 class FakeTTSService implements TTSService {
   final List<String> spokenMessages = [];
+  final List<String> eventLog = [];
+  Duration simulatedSpeakDelay = Duration.zero;
   bool _initialized = false;
+  bool _speaking = false;
+  double _rate = 0.38;
 
   @override
   bool get initialized => _initialized;
 
   @override
-  bool get isSpeaking => false;
+  bool get isSpeaking => _speaking;
+
+  @override
+  double get speechRate => _rate;
+
+  @override
+  Future<void> setSpeechRate(double rate) async {
+    _rate = rate;
+  }
 
   @override
   Future<void> initialize() async {
@@ -24,46 +36,106 @@ class FakeTTSService implements TTSService {
   }
 
   @override
-  Future<void> speak(String message) async {
+  Future<void> speak(String message, {bool slow = false}) async {
     spokenMessages.add(message);
   }
 
   @override
-  Future<void> speakAndWait(String message) async {
+  Future<void> speakAndWait(String message, {bool slow = false}) async {
+    _speaking = true;
+    eventLog.add('tts_start:$message');
+    if (simulatedSpeakDelay > Duration.zero) {
+      await Future.delayed(simulatedSpeakDelay);
+    }
     spokenMessages.add(message);
+    _speaking = false;
+    eventLog.add('tts_end:$message');
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> speakSegmentsAndWait(
+    List<String> segments, {
+    Duration? pauseBetween,
+    bool slow = false,
+  }) async {
+    for (final segment in segments) {
+      if (segment.trim().isNotEmpty) {
+        await speakAndWait(segment, slow: slow);
+      }
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    _speaking = false;
+  }
 
   @override
   void dispose() {
     _initialized = false;
+    _speaking = false;
   }
 }
 
-class FakeSTTService extends STTService {
+class FakeSTTService implements STTService {
   bool _initialized = false;
   bool _listening = false;
   String _lastError = '';
+  STTErrorType _lastErrorType = STTErrorType.none;
+  String? _localeId = 'en_IN';
   int startCount = 0;
+  final List<String>? sharedEventLog;
 
   void Function(String)? _onResult;
   VoidCallback? _onError;
   VoidCallback? _onListeningDone;
 
+  FakeSTTService({this.sharedEventLog});
+
   @override
   bool get initialized => _initialized;
+
+  @override
+  int get activeSessionId => startCount;
+
+  @override
+  bool get hasDetectedSpeech => false;
 
   @override
   bool get isListening => _listening;
 
   @override
+  String get currentWords => '';
+
+  @override
+  String get listenedText => '';
+
+  @override
   String get lastError => _lastError;
 
   @override
-  bool get isLastErrorSilence =>
-      _lastError.contains('no_match') || _lastError.contains('speech_timeout');
+  STTErrorType get lastErrorType => _lastErrorType;
+
+  @override
+  bool get isLastErrorSilence => _lastErrorType == STTErrorType.silence;
+
+  @override
+  String? get selectedLocaleId => _localeId;
+
+  @override
+  void setLocale(String? localeId) {
+    _localeId = localeId;
+  }
+
+  @override
+  void setErrorCallback(VoidCallback callback) {
+    _onError = callback;
+  }
+
+  @override
+  void setResultCallback(void Function(String) callback) {
+    _onResult = callback;
+  }
 
   @override
   Future<void> initialize() async {
@@ -72,21 +144,23 @@ class FakeSTTService extends STTService {
 
   @override
   Future<void> startListening({
-    Duration timeout = const Duration(seconds: 10),
-    Duration pauseFor = const Duration(seconds: 2),
+    Duration? timeout,
+    Duration? pauseFor,
+    String voiceStateName = 'unknown',
     void Function(String)? onResult,
     VoidCallback? onError,
     VoidCallback? onListeningDone,
   }) async {
     startCount++;
     _listening = true;
+    sharedEventLog?.add('stt_start:$startCount');
     _onResult = onResult;
     _onError = onError;
     _onListeningDone = onListeningDone;
   }
 
   @override
-  Future<void> stopListening() async {
+  Future<void> stopListening({String reason = 'manual_stop'}) async {
     _listening = false;
     _onResult = null;
     _onError = null;
@@ -110,6 +184,7 @@ class FakeSTTService extends STTService {
   void simulateError(String error) {
     _listening = false;
     _lastError = error;
+    _lastErrorType = STTService.classifyError(error);
     final cb = _onError;
     _onError = null;
     cb?.call();
@@ -163,7 +238,7 @@ void main() {
 
   setUp(() async {
     fakeTts = FakeTTSService();
-    fakeStt = FakeSTTService();
+    fakeStt = FakeSTTService(sharedEventLog: fakeTts.eventLog);
     fakeContacts = FakeContactService([
       ContactInfo(
         displayName: 'Alice Williams',
@@ -179,6 +254,11 @@ void main() {
         displayName: 'John Doe',
         phoneNumbers: ['333'],
         emails: ['john.doe@yahoo.com'],
+      ),
+      ContactInfo(
+        displayName: 'Karthik Rao',
+        phoneNumbers: ['555'],
+        emails: ['karthik.rao@example.com'],
       ),
       ContactInfo(
         displayName: 'Bob NoEmail',
@@ -204,7 +284,7 @@ void main() {
   test('completes full end-to-end voice email flow with contact lookup', () async {
     await assistant.startWelcomeFlow();
     expect(assistant.state, ConversationState.listeningCommand);
-    expect(fakeTts.spokenMessages.last, contains('Send Email'));
+    expect(assistant.lastPrompt, contains('Send Email'));
     expect(fakeStt.isListening, isTrue);
 
     fakeStt.simulateSpeech('send email');
@@ -243,7 +323,7 @@ void main() {
 
     fakeStt.simulateSpeech('repeat last');
     await pumpEventQueue();
-    expect(fakeTts.spokenMessages.last, contains('I will arrive at ten AM.'));
+    expect(assistant.lastPrompt, contains('I will arrive at ten AM.'));
 
     fakeStt.simulateSpeech('done');
     await pumpEventQueue();
@@ -252,7 +332,7 @@ void main() {
     fakeStt.simulateSpeech('confirm');
     await pumpEventQueue();
     expect(assistant.state, ConversationState.finalReview);
-    expect(fakeTts.spokenMessages.last, contains('Final review'));
+    expect(assistant.lastPrompt, contains('Final review'));
 
     fakeStt.simulateSpeech('confirm');
     await pumpEventQueue();
@@ -280,7 +360,7 @@ void main() {
     await pumpEventQueue();
     expect(assistant.state, ConversationState.recipientInput);
     expect(assistant.pendingContactMatches.length, 2);
-    expect(fakeTts.spokenMessages.last, contains('2 matching contacts'));
+    expect(assistant.lastPrompt, contains('2 matching contacts'));
 
     fakeStt.simulateSpeech('two');
     await pumpEventQueue();
@@ -368,7 +448,7 @@ void main() {
     fakeStt.simulateError('error_network');
     await pumpEventQueue();
     expect(fakeStt.startCount, initialStarts + 2);
-    expect(fakeTts.spokenMessages.last, contains('could not hear that clearly'));
+    expect(fakeTts.spokenMessages.last, contains('Network error'));
   });
 
   test('does not start STT when microphone permission is denied', () async {
@@ -390,5 +470,96 @@ void main() {
     expect(deniedStt.startCount, 0);
     expect(deniedTts.spokenMessages.last, contains('Microphone permission'));
     deniedAssistant.dispose();
+  });
+
+  test('TTS completes fully before STT resumes listening', () async {
+    fakeTts.simulatedSpeakDelay = const Duration(milliseconds: 25);
+    await assistant.startWelcomeFlow();
+
+    final events = fakeTts.eventLog;
+    final sttIndex = events.indexWhere((e) => e.startsWith('stt_start:'));
+    final lastTtsEnd = events.lastIndexWhere((e) => e.startsWith('tts_end:'));
+    expect(sttIndex, greaterThan(lastTtsEnd));
+  });
+
+  test('contact names can be spelled character-by-character and searched', () async {
+    await assistant.startWelcomeFlow();
+    fakeStt.simulateSpeech('send email');
+    await pumpEventQueue();
+
+    fakeStt.simulateSpeech('spell name');
+    await pumpEventQueue();
+    expect(assistant.state, ConversationState.contactNameSpelling);
+
+    fakeStt.simulateSpeech('k');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('alpha');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('r t h i k');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('search');
+    await pumpEventQueue();
+
+    expect(assistant.state, ConversationState.recipientConfirmation);
+    expect(assistant.context.recipientName, 'Karthik Rao');
+    expect(assistant.context.recipientEmail, 'karthik.rao@example.com');
+  });
+
+  test('recipient spelling can be repeated and corrected', () async {
+    await assistant.startWelcomeFlow();
+    fakeStt.simulateSpeech('send email');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('r a j at gmail dot com');
+    await pumpEventQueue();
+
+    expect(assistant.state, ConversationState.recipientConfirmation);
+    expect(assistant.context.recipientEmail, 'raj@gmail.com');
+
+    final countBeforeRepeat = fakeTts.spokenMessages.length;
+    fakeStt.simulateSpeech('repeat spelling');
+    await pumpEventQueue();
+    expect(assistant.state, ConversationState.recipientConfirmation);
+    expect(fakeTts.spokenMessages.length, greaterThan(countBeforeRepeat));
+    expect(
+      fakeTts.spokenMessages.sublist(countBeforeRepeat).join(' '),
+      contains('R, A, J'),
+    );
+
+    fakeStt.simulateSpeech('correct');
+    await pumpEventQueue();
+    expect(assistant.state, ConversationState.recipientInput);
+    expect(assistant.context.recipientEmail, '');
+  });
+
+  test('recognition error allows retry without losing confirmed recipient and subject', () async {
+    await assistant.startWelcomeFlow();
+    fakeStt.simulateSpeech('send email');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('Alice');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('confirm');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('Important Subject');
+    await pumpEventQueue();
+    fakeStt.simulateSpeech('confirm');
+    await pumpEventQueue();
+    expect(assistant.state, ConversationState.bodyInput);
+
+    // Network error occurs while dictating body
+    fakeStt.simulateError('error_network');
+    await pumpEventQueue();
+
+    expect(assistant.state, ConversationState.bodyInput);
+    expect(assistant.context.recipientEmail, 'alice@example.com');
+    expect(assistant.context.subject, 'Important Subject');
+    expect(assistant.context.isRecipientConfirmed, isTrue);
+    expect(assistant.context.isSubjectConfirmed, isTrue);
+    expect(fakeStt.isListening, isTrue);
+    expect(fakeTts.spokenMessages.last, contains('Network error'));
+
+    // User retries and completes the body
+    fakeStt.simulateSpeech('Please read this.');
+    await pumpEventQueue();
+    expect(assistant.context.messageBody, 'Please read this.');
   });
 }

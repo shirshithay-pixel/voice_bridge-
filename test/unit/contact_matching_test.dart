@@ -159,4 +159,50 @@ void main() {
       expect(service.isInitialized, isFalse);
     });
   });
+
+  group('Pronunciation and Fuzzy Matching', () {
+    test('matches Indian English pronunciation variations', () async {
+      service.seedContacts([
+        ContactInfo(
+          displayName: 'Karthik Rao',
+          phoneNumbers: ['111'],
+          emails: ['karthik@example.com'],
+        ),
+        ContactInfo(
+          displayName: 'Phani Kumar',
+          phoneNumbers: ['222'],
+          emails: ['phani@example.com'],
+        ),
+        ContactInfo(
+          displayName: 'Vikas Sharma',
+          phoneNumbers: ['333'],
+          emails: ['vikas@example.com'],
+        ),
+        ContactInfo(
+          displayName: 'Priya Nair',
+          phoneNumbers: ['444'],
+          emails: ['priya@example.com'],
+        ),
+      ]);
+
+      final kartik = await service.findBestMatchingContacts('Kartik');
+      expect(kartik.length, 1);
+      expect(kartik.first.displayName, 'Karthik Rao');
+
+      final fani = await service.findBestMatchingContacts('Fani');
+      expect(fani.length, 1);
+      expect(fani.first.displayName, 'Phani Kumar');
+
+      final vikash = await service.findBestMatchingContacts('Vikash');
+      expect(vikash.length, 1);
+      expect(vikash.first.displayName, 'Vikas Sharma');
+
+      final pria = await service.findBestMatchingContacts('Pria');
+      expect(pria.length, 1);
+      expect(pria.first.displayName, 'Priya Nair');
+
+      final none = await service.findBestMatchingContacts('Zebra');
+      expect(none, isEmpty);
+    });
+  });
 }

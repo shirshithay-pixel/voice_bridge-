@@ -11,6 +11,7 @@ enum ConversationState {
   idle,
   listeningCommand,
   recipientInput,
+  contactNameSpelling,
   emailSpelling,
   recipientConfirmation,
   subjectInput,
@@ -30,8 +31,13 @@ class ConversationStateMachine {
   ConversationState _currentState = ConversationState.initializing;
   VoiceAssistantContext _context = const VoiceAssistantContext();
   final EmailSpellingEngine _emailSpellingEngine;
+  final void Function(ConversationState from, ConversationState to)?
+      onStateChanged;
 
-  ConversationStateMachine(this._emailSpellingEngine);
+  ConversationStateMachine(
+    this._emailSpellingEngine, {
+    this.onStateChanged,
+  });
 
   ConversationState get state => _currentState;
   VoiceAssistantContext get context => _context;
@@ -39,7 +45,9 @@ class ConversationStateMachine {
 
   bool transitionTo(ConversationState newState) {
     if (_isValidTransition(newState)) {
+      final prev = _currentState;
       _currentState = newState;
+      onStateChanged?.call(prev, newState);
       return true;
     }
     return false;
@@ -72,9 +80,19 @@ class ConversationStateMachine {
         ConversationState.cancelled,
       ],
       ConversationState.recipientInput: [
+        ConversationState.contactNameSpelling,
         ConversationState.emailSpelling,
         ConversationState.recipientConfirmation,
         ConversationState.recipientInput,
+        ConversationState.error,
+        ConversationState.idle,
+        ConversationState.cancelled,
+      ],
+      ConversationState.contactNameSpelling: [
+        ConversationState.contactNameSpelling,
+        ConversationState.recipientConfirmation,
+        ConversationState.recipientInput,
+        ConversationState.emailSpelling,
         ConversationState.error,
         ConversationState.idle,
         ConversationState.cancelled,
@@ -90,6 +108,7 @@ class ConversationStateMachine {
       ConversationState.recipientConfirmation: [
         ConversationState.subjectInput,
         ConversationState.recipientInput,
+        ConversationState.contactNameSpelling,
         ConversationState.emailSpelling,
         ConversationState.recipientConfirmation,
         ConversationState.error,

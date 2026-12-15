@@ -132,6 +132,121 @@ class ContactService {
     return matches;
   }
 
+  /// Find contacts matching [input], falling back to pronunciation/phonetic
+  /// and fuzzy matching when exact/substring matching finds no candidates.
+  Future<List<ContactInfo>> findBestMatchingContacts(String input) async {
+    final directMatches = await findMatchingContacts(input);
+    if (directMatches.isNotEmpty) {
+      return directMatches;
+    }
+
+    final normalizedInput = input.toLowerCase().trim();
+    if (normalizedInput.length < 3) {
+      return const [];
+    }
+
+    final inputTokens = _tokenizeAlpha(normalizedInput);
+    if (inputTokens.isEmpty) {
+      return const [];
+    }
+    final inputFullPhonetic = _phoneticKey(normalizedInput);
+
+    final fuzzyMatches = <ContactInfo>[];
+    for (final contact in _contacts) {
+      final contactName = contact.displayName.toLowerCase().trim();
+      if (contactName.isEmpty) continue;
+
+      if (_phoneticKey(contactName) == inputFullPhonetic) {
+        fuzzyMatches.add(contact);
+        continue;
+      }
+
+      final contactTokens = _tokenizeAlpha(contactName);
+      if (contactTokens.isEmpty) continue;
+
+      final allInputTokensMatched = inputTokens.every((inToken) {
+        return contactTokens.any((cToken) => _tokensMatchFuzzy(inToken, cToken));
+      });
+
+      if (allInputTokensMatched) {
+        fuzzyMatches.add(contact);
+      }
+    }
+
+    return fuzzyMatches;
+  }
+
+  static List<String> _tokenizeAlpha(String text) {
+    return text
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z\s]'), ' ')
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList();
+  }
+
+  static bool _tokensMatchFuzzy(String a, String b) {
+    if (a == b) return true;
+    final pa = _phoneticKey(a);
+    final pb = _phoneticKey(b);
+    if (pa.isNotEmpty && pa == pb) return true;
+    if (a.length < 4 || b.length < 4) return false;
+    if (pa.isEmpty || pb.isEmpty || pa[0] != pb[0]) return false;
+
+    final maxDist = (a.length >= 7 && b.length >= 7) ? 2 : 1;
+    return _levenshtein(a, b) <= maxDist || _levenshtein(pa, pb) <= 1;
+  }
+
+  /// Normalizes common English and Indian-English pronunciation variants
+  /// (e.g. th->t, ph->f, sh->s, w->v, doubled vowels/consonants).
+  static String _phoneticKey(String input) {
+    var s = input.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
+    if (s.isEmpty) return '';
+    s = s
+        .replaceAll('ph', 'f')
+        .replaceAll('kh', 'k')
+        .replaceAll('gh', 'g')
+        .replaceAll('bh', 'b')
+        .replaceAll('dh', 'd')
+        .replaceAll('th', 't')
+        .replaceAll('sh', 's')
+        .replaceAll('zh', 'z')
+        .replaceAll('ch', 'c')
+        .replaceAll('ck', 'k')
+        .replaceAll('qu', 'k')
+        .replaceAll('q', 'k')
+        .replaceAll('w', 'v')
+        .replaceAll('ee', 'i')
+        .replaceAll('oo', 'u');
+    // Collapse consecutive duplicate characters (e.g., aa->a, tt->t)
+    s = s.replaceAllMapped(RegExp(r'([a-z])\1+'), (m) => m.group(1)!);
+    return s;
+  }
+
+  static int _levenshtein(String s, String t) {
+    if (s == t) return 0;
+    if (s.isEmpty) return t.length;
+    if (t.isEmpty) return s.length;
+
+    var prev = List<int>.generate(t.length + 1, (i) => i);
+    var curr = List<int>.filled(t.length + 1, 0);
+
+    for (int i = 0; i < s.length; i++) {
+      curr[0] = i + 1;
+      for (int j = 0; j < t.length; j++) {
+        final cost = s[i] == t[j] ? 0 : 1;
+        final del = prev[j + 1] + 1;
+        final ins = curr[j] + 1;
+        final sub = prev[j] + cost;
+        curr[j + 1] = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
+      }
+      final tmp = prev;
+      prev = curr;
+      curr = tmp;
+    }
+    return prev[t.length];
+  }
+
   /// Check if initialized
   bool get isInitialized => _isInitialized;
 
