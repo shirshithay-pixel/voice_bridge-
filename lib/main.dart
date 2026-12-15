@@ -43,7 +43,7 @@ class VoiceFirstHomePage extends StatefulWidget {
 
   const VoiceFirstHomePage({
     super.key,
-    this.startupDelay = const Duration(seconds: 5),
+    this.startupDelay = const Duration(seconds: 3),
   });
 
   @override
