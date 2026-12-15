@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'core/permission_service.dart';
 import 'features/voice_assistant/conversation_state_machine.dart';
@@ -12,6 +13,10 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const VoiceFirstAssistantApp());
 }
+
+/// Channel for receiving volume button activation events from Android
+const MethodChannel _volumeButtonChannel =
+    MethodChannel('com.voicefirst.voice_first_assistant/volume_buttons');
 
 class VoiceFirstAssistantApp extends StatelessWidget {
   const VoiceFirstAssistantApp({super.key});
@@ -62,6 +67,7 @@ class _VoiceFirstHomePageState extends State<VoiceFirstHomePage>
     WidgetsBinding.instance.addObserver(this);
     _permissionService = PermissionService();
     _voiceAssistant = VoiceAssistant();
+    _setupVolumeButtonListener();
     _initializeVoiceAssistant();
   }
 
@@ -79,6 +85,30 @@ class _VoiceFirstHomePageState extends State<VoiceFirstHomePage>
     _voiceAssistant.dispose();
     _permissionService.dispose();
     super.dispose();
+  }
+
+  /// Set up listener for volume button activation from Android native code
+  void _setupVolumeButtonListener() {
+    _volumeButtonChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onVolumeButtonActivated') {
+        if (!_voiceAssistant.isInitialized) return null;
+
+        // If app is in completed state, restart the flow
+        if (_voiceAssistant.state == ConversationState.completed) {
+          await _voiceAssistant.startNewEmail();
+        }
+        // If already listening, restart from welcome
+        else if (_voiceAssistant.isAutoListeningActive) {
+          await _voiceAssistant.cancelComposition();
+          await _voiceAssistant.startWelcomeFlow();
+        }
+        // Otherwise, resume listening
+        else if (_voiceAssistant.isInitialized) {
+          await _voiceAssistant.resumeListening();
+        }
+      }
+      return null;
+    });
   }
 
   Future<void> _initializeVoiceAssistant() async {
